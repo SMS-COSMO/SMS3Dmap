@@ -1,0 +1,1 @@
+2026-09-07 04:21:29.3607688 文件"C:\project\Visual_Studio\深中3D导航地图\SMS3Dmap\world_data.h"在第657行发生错误：auto_save_chunks_to_disk中发生错误：No mapping for the Unicode character exists in the target multi-byte code page.

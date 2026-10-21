@@ -1,0 +1,2563 @@
+#pragma once
+#include"lz4.h"
+#include"MVP.h"
+#include"upgraded_list.h"
+#include"bimap.hpp"
+#include<array>
+#include<cfloat>
+#include<charconv>
+#include<chrono>
+#include<cmath>
+#include<filesystem>
+#include<fstream>
+#include<mutex>
+#include<shared_mutex>
+#include<optional>
+#include<stdexcept>
+#include<string>
+#include<system_error>
+#include<thread>
+#include<unordered_map>
+#include<unordered_set>
+#include<source_location>
+#include <stdexcept>
+#include <cstring>
+#include <numeric>
+#include "ft2build.h"
+#include FT_FREETYPE_H
+#include<iconv.h>
+#include<iostream>
+#include<semaphore>
+#ifdef _WIN32
+#include"Windows.h"
+bool region_inited=true;
+counting_semaphore<3> region_init(3);
+#define default_font GBK
+
+#elif defined(__ANDROID__)
+#include <game-activity/GameActivity.h>
+#include <game-activity/native_app_glue/android_native_app_glue.h>
+//#include <game-text-input/gamecommon.h>   // GameCommonInsetsType 定义
+#include <android/rect.h>
+#include <android/log.h>
+#include <unistd.h>
+#include "AndroidOut.h"
+#include "AndroidJNIHelper.h"
+#define LOGI(...) ((void)__android_log_print(ANDROID_LOG_INFO, "SMS3Dmap", __VA_ARGS__))
+#define LOGE(...) ((void)__android_log_print(ANDROID_LOG_ERROR, "SMS3Dmap", __VA_ARGS__))
+#define cout aout
+#define printf LOGI
+bool region_inited=false;
+counting_semaphore<3> region_init(0);
+struct android_app* g_app=nullptr;
+JavaVM* g_javaVM=nullptr;
+jobject g_activity=nullptr;
+#define default_font UTF_8
+#endif
+
+using namespace std;
+using namespace chrono;
+namespace fs=filesystem;
+
+enum class Facing:uint8_t {
+    Down=0,
+    Up=1,
+    North=2,
+    South=3,
+    West=4,
+    East=5,
+    COUNT
+};
+Facing& operator++(Facing& a,int) {
+    if(a==Facing::COUNT)throw out_of_range("错误：Facing溢出");
+    a=Facing(uint8_t(a)+1);
+    return a;
+}
+enum class BlockType:uint16_t { //<方块类型>
+    air=0,
+    unknown=1,
+    cube,
+    brick,
+    glass,
+    gray_brick,
+    grass_block,
+    black_glass_pane,
+    red_and_yellow_brick,
+    stairs,
+    marble,
+    polished_andesite,
+    smooth_stone_slab,
+    water,
+    roof,
+    brown_block,yellow_block,green_block,blue_block,white_block,
+    ceiling,
+    acacia_leaves,jungle_leaves,spruce_leaves,
+    acacia_log,
+    white_concrete_powder,
+    light_blue_terracotta,
+    calcite,
+    red_block,
+    gray_concrete_powder,
+    green_wool,
+    blue_terracotta,
+    polished_granite,
+    andesite,
+    polished_andesite_slab,
+    polished_andesite_stairs,
+    brick_wall,
+    granite_stairs,
+    smooth_stone,
+    red_terracotta,
+    prismarine,
+    polished_diorite,
+    polished_diorite_slab,
+    oak_log,
+    oak_leaves,
+    planks,
+    cyan_stained_glass,
+    COUNT//方块总数（必须放在最后）
+};
+
+inline bimap<BlockType,string> block_map={
+    {BlockType::air,"空气"},
+    {BlockType::unknown,"未知方块"},
+    {BlockType::cube,"立方体"},
+    {BlockType::brick,"红砖块"},
+    {BlockType::glass,"玻璃"},
+    {BlockType::gray_brick,"灰色砖块"},
+    {BlockType::grass_block,"草方块"},
+    {BlockType::black_glass_pane,"黑框玻璃板"},
+    {BlockType::red_and_yellow_brick,"红黄砖块"},
+    {BlockType::stairs,"楼梯"},
+    {BlockType::marble,"大理石"},
+    {BlockType::polished_andesite,"磨制安山岩"},
+    {BlockType::smooth_stone_slab,"平滑石头台阶"},
+    {BlockType::water,"水"},
+    {BlockType::roof,"屋顶"},
+    {BlockType::brown_block,"棕色方块"},
+    {BlockType::yellow_block,"黄色方块"},
+    {BlockType::green_block,"绿色方块"},
+    {BlockType::blue_block,"蓝色方块"},
+    {BlockType::white_block,"白色方块"},
+    {BlockType::ceiling,"天花板"},
+    {BlockType::acacia_leaves,"金合欢树叶"},
+    {BlockType::jungle_leaves,"丛林树叶"},
+    {BlockType::spruce_leaves,"云杉树叶"},
+    {BlockType::acacia_log,"金合欢原木"},
+    {BlockType::white_concrete_powder,"白色混凝土粉末"},
+    {BlockType::light_blue_terracotta,"淡蓝色陶瓦"},
+    {BlockType::calcite,"方解石"},
+    {BlockType::red_block,"红色方块"},
+    {BlockType::gray_concrete_powder,"灰色混凝土粉末"},
+    {BlockType::green_wool,"绿色羊毛"},
+    {BlockType::blue_terracotta,"蓝色陶瓦"},
+    {BlockType::polished_granite,"磨制花岗岩"},
+    {BlockType::andesite,"安山岩"},
+    {BlockType::polished_andesite_slab,"磨制安山岩台阶"},
+    {BlockType::polished_andesite_stairs,"磨制安山岩楼梯"},
+    {BlockType::brick_wall,"红砖墙"},
+    {BlockType::granite_stairs,"花岗岩楼梯"},
+    {BlockType::smooth_stone,"平滑石头"},
+    {BlockType::red_terracotta,"红色陶瓦"},
+    {BlockType::prismarine,"海晶石"},
+    {BlockType::polished_diorite,"磨制闪长岩"},
+    {BlockType::polished_diorite_slab,"磨制闪长岩台阶"},
+    {BlockType::oak_log,"橡木原木"},
+    {BlockType::oak_leaves,"橡木树叶"},
+    {BlockType::planks,"木板"},
+    {BlockType::cyan_stained_glass,"青色染色玻璃"},
+};
+string to_str(BlockType type) {
+    if(block_map.contains(type))return block_map[type];
+    throw out_of_range("不存在的方块种类");
+}
+BlockType& operator++(BlockType& a,int) {
+    if(a==BlockType::COUNT)throw out_of_range("错误：BlockType溢出");
+    a=BlockType(uint16_t(a)+1);
+    return a;
+}
+#define performance_wait//由于性能问题，需要限制实例方块的数量
+#ifndef performance_wait
+#define performance_wait_manager ,BlockType::roof
+#else
+#define performance_wait_manager
+#endif
+unordered_set<BlockType>clear_block={BlockType::air,BlockType::glass,BlockType::black_glass_pane,BlockType::stairs,BlockType::water,BlockType::smooth_stone_slab,
+    BlockType::acacia_leaves,BlockType::jungle_leaves,BlockType::spruce_leaves,BlockType::oak_leaves
+    performance_wait_manager}; //透明方块
+unordered_set<BlockType>instance_block={BlockType::stairs,BlockType::smooth_stone_slab performance_wait_manager}; //不规则方块（如楼梯）
+enum class gamemode {
+    visitor,
+    creative,
+    spectator
+};
+
+using Block=pair<BlockType,uint8_t>;//<方块ID，方块特殊值>
+using Chunk=array<array<array<Block,16>,128>,16>;
+
+inline int first_run;//程序于下载后初始化程度。0->首次运行，1->区块文件已从assets中加载
+inline string g_path;//内部文件储存路径，Windows中为空，表示相对路径
+inline string g_epath;//应用专属外部存储路径
+inline const int max_chunks_size=500;//内存中最大区块数
+inline const int max_chunk_size=100;
+inline const string chunk_extension=".cck";//区块文件扩展名
+inline const float fovy=80;//视野角度
+inline const int Ydelta=63;
+inline const int max_Y=127-Ydelta;//世界最高高度
+#ifdef mobile_debug
+inline int window_width=2800/4;
+inline int window_height=1280/4;
+#else
+inline int window_width=800;
+inline int window_height=600;
+#endif
+inline float aspect=float(window_width)/window_height;//宽高比
+inline int view_distance=12;//渲染距离
+inline float speed=6.0;
+inline float sight_height=1.62;//视点高度
+inline float player_height=1.8;//玩家高度
+inline vec3 world_spawn={289,-53,268};//世界出生点
+inline const string GameVersion="0.3.5.2";
+#define SPEED min<float>(speed/FPS.get()*(1+player[Effect::speed]*0.2/*每级速度效果提供20%速度加成*/),100)
+fs::path Path(string p){ return fs::path(g_path)/fs::path(p); }
+fs::path ePath(string p){ return fs::path(g_epath)/fs::path(p); }
+void renderFrame(bool interact=true);
+#ifdef NO_RENDER
+void renderFrame(bool interact){}
+#endif
+
+void Log(const string& message){
+    ofstream fout(ePath("log.txt"),ios::app);
+    fout<<format("{:%Y-%m-%d %H:%M:%S} ",chrono::system_clock::now());//添加时间
+    fout<<message<<endl;
+}
+class FPS_struct {
+private:
+    int Count=0;float fps=60;
+    chrono::high_resolution_clock::time_point lastTime=chrono::high_resolution_clock::now();
+public:
+    void count() {
+        Count++;
+        auto currentTime=chrono::high_resolution_clock::now();
+        float deltaTime=chrono::duration<float>(currentTime-lastTime).count();
+        if(deltaTime>=0.2f) {
+            fps=max<float>(Count/deltaTime,1);
+            Count=0;
+            lastTime=currentTime;
+        }
+    }
+    float get()const {
+        return fps;
+    }
+}; inline FPS_struct FPS;
+enum class Effect{
+    speed,jump_boost,
+    COUNT
+};
+Effect& operator++(Effect& a,int) {
+    if(a==Effect::COUNT)throw out_of_range("错误：Effect溢出");
+    a=Effect(int(a)+1);
+    return a;
+}
+string to_str(Effect effect){
+    switch(effect){
+    case Effect::speed:return "速度";
+    case Effect::jump_boost:return "跳跃提升";
+    default:throw out_of_range("不存在的效果");
+    }
+}
+struct player_data {
+    union {
+        vec3 position;//位置向量
+        struct {
+            float x,y,z;
+        };
+    };
+
+    vec3 direction;//方向向量（长度为1）
+    gamemode mode;
+    float vy=0;
+    bool w_pressing=0,a_pressing=0,s_pressing=0,d_pressing=0,space_pressing=0,shift_pressing=0;
+    float advance,lateral;//前进分量与横移分量
+
+    struct Mouse_State{
+        bool pressing;
+        chrono::steady_clock::time_point downTime;
+        ivec2 last_pos,this_pos;
+        Mouse_State(bool pressing=false,
+            chrono::steady_clock::time_point downTime=chrono::steady_clock::now(),
+            ivec2 last_pos={0,0},ivec2 this_pos={0,0}):
+            pressing(pressing),downTime(downTime),last_pos(last_pos),this_pos(this_pos){}
+    };
+    unordered_map<int,Mouse_State>ms;
+
+    unordered_map<Effect,uint8_t>effects;
+    void save()const{
+#ifdef __ANDROID__
+        if(g_epath.empty())return;
+#endif
+        ofstream fout(ePath("player_data.txt"));
+        if(!fout)return;
+        fout<<GameVersion<<endl;
+        fout<<x<<" "<<y<<" "<<z<<"\n";
+        fout<<direction.x<<" "<<direction.y<<" "<<direction.z<<"\n";
+        fout<<int(mode)<<' '<<first_run;
+    }
+    player_data(vec3 pos,gamemode mode=gamemode::visitor):
+        position(pos),direction(0,0,-1),mode(mode) {
+        ms[0]={}; ms[1]={};
+        for(Effect effect=Effect(0); effect<Effect::COUNT; effect++)
+            effects[effect]=0;
+    }
+    uint8_t& operator[](Effect effect){
+        return effects[effect];
+    }
+    void init(){
+        ifstream fin(ePath("player_data.txt"));
+        if(fin){
+			string current_version;fin>>current_version;
+            fin>>x>>y>>z;
+            fin>>direction.x>>direction.y>>direction.z;
+            int md; fin>>md; mode=gamemode(md);
+            fin>>first_run;
+        }
+        if(mode==gamemode::visitor)sight_height=1.62;
+        else sight_height=0.1;
+    }
+}; inline player_data player(world_spawn,gamemode::visitor);
+bool in_rect(ivec2 dot,ivec2 pos,int width,int height){
+    return pos.x-width/2<=dot.x&&dot.x<=pos.x+width/2
+        &&pos.y-height/2<=dot.y&&dot.y<=pos.y+height/2;
+}
+bool in_rounded_rectangle(ivec2  dot,ivec2 pos,int width,int height,int r){
+    //if(r==0)
+    return in_rect(dot,pos,width,height);
+}
+template <typename C,typename T>//定义一个 concept：容器 C 是否有针对类型 T 的 find 成员函数
+concept HasMemberFind=requires(const C&c,const T&v) {
+    { c.find(v) }->same_as<typename C::const_iterator>;
+};
+template <typename Container,typename T>//容器c中是否包含值val
+bool contains(const Container& c,const T& val) {
+    if constexpr(HasMemberFind<Container,T>) {
+        return c.find(val)!=c.end();    // 分支1：使用成员 find (set, map, unordered_set 等)
+    }
+    else {
+        return find(begin(c),end(c),val)!=end(c);    // 分支2：使用 std::find (vector, list, array 等)
+    }
+}
+//判断a是否在[left,right]区间内
+template<typename T>
+constexpr bool contains(const T& a,const T& left,const T& right){
+    return left<=a&&a<=right;
+}
+
+template<class X>// 将基础算术类型映射为 double，其他类型保持原样
+using normalize_t=conditional_t<
+    is_arithmetic_v<remove_cvref_t<X>>,
+    double,remove_cvref_t<X>
+>;
+
+//线性映射
+template<typename T>
+constexpr auto linear_map(double n,double l1,double r1,T l2,T r2){
+    auto L2=normalize_t<T>(l2),R2=normalize_t<T>(r2);
+    return r1==l1?L2:(n-l1)*(R2-L2)/(r1-l1)+L2;
+}
+
+int to_sign(bool y){ return y?1:-1; }
+
+enum Encoding{//编码方案
+    UTF_8,GBK,UTF_16,UTF_32
+};
+string to_str(Encoding encoding){
+    switch(encoding){
+    case UTF_8:return "UTF-8";
+    case GBK:return "GBK";
+    case UTF_16:return "UTF-16LE";
+    case UTF_32:return "UTF-32LE";
+    }
+}
+string convert_encoding(const string& input,const char* from_enc,const char* to_enc) {
+    if(input.empty()) return {};
+    if(string(from_enc)==string(to_enc))return input;
+    iconv_t cd=iconv_open(to_enc,from_enc);
+    if(cd==(iconv_t)-1) {
+        throw runtime_error("iconv_open failed: "+string(from_enc)+" -> "+string(to_enc));
+    }
+
+    // 调用 iconv 前必须清零 errno，避免上一次调用的残留值干扰判断
+    errno=0;
+
+    // 输入缓冲区（iconv 可能会修改指针，但不会修改内容，因此 const_cast 安全）
+    const char* in_buf=input.data();
+    size_t in_bytes_left=input.size();
+
+    // 初始输出缓冲区大小（取输入大小的 2 倍 + 32，至少 64 字节）
+    size_t out_buf_size=max(input.size()*2+32,size_t(64));
+    vector<char> out_buf(out_buf_size);
+    char* out_ptr=out_buf.data();
+    size_t out_bytes_left=out_buf_size;
+
+    // 循环转换，处理输出缓冲区不足的情况
+    while(in_bytes_left>0) {
+
+#ifndef ICONV_CONST
+#   ifdef _WIN32
+#       define ICONV_CONST const
+#   elif defined(__ANDROID__)
+#       define ICONV_CONST
+#   endif
+#endif
+
+        size_t last_in=in_bytes_left;
+        size_t last_out=out_bytes_left;
+        size_t ret=iconv(cd,(ICONV_CONST char**)&in_buf,&in_bytes_left,&out_ptr,&out_bytes_left);
+
+        if(ret!=(size_t)-1) continue;                       // 成功推进
+
+        if(errno==EILSEQ) { iconv_close(cd); throw runtime_error("iconv: 非法字节序列"); }
+        if(errno==EINVAL) { iconv_close(cd); throw runtime_error("iconv: 输入不完整"); }
+
+        if(errno==E2BIG||out_bytes_left<8){               // E2BIG：errno 可靠或数值兜底
+            size_t current_pos=out_ptr-out_buf.data();
+            out_buf_size*=2;
+            out_buf.resize(out_buf_size);
+            out_ptr=out_buf.data()+current_pos;
+            out_bytes_left=out_buf_size-current_pos;
+            continue;
+        }
+
+        // errno 被 CRT 隔离时兜底：用“输入是否推进”判断
+        if(in_bytes_left==last_in&&out_bytes_left==last_out){
+            iconv_close(cd);
+            throw runtime_error("iconv conversion failed: "+system_category().message(errno));
+        }
+        // 有推进就继续
+    }
+
+    // 刷新转换器状态（某些编码需要结尾处理）
+    while(true) {
+        size_t ret=iconv(cd,nullptr,nullptr,&out_ptr,&out_bytes_left);
+        if(ret!=(size_t)-1) break;                          // 刷新完成
+
+        if(errno==E2BIG||out_bytes_left<8){               // 缓冲区不足，扩容重试
+            size_t current_pos=out_ptr-out_buf.data();
+            out_buf_size*=2;
+            out_buf.resize(out_buf_size);
+            out_ptr=out_buf.data()+current_pos;
+            out_bytes_left=out_buf_size-current_pos;
+            continue;
+        }
+        // 本项目所有编码（UTF-8/GBK/UTF-16LE/UTF-32LE）均为无状态编码，
+        // 刷新阶段不会产生输出，到这里即视为完成。
+        // 既避开了 Windows 上 errno 被 CRT 隔离误判的风险，也保留了对 E2BIG 的兜底。
+        break;
+    }
+    iconv_close(cd);
+
+    // 提取最终转换结果
+    size_t final_size=out_ptr-out_buf.data();
+    return string(out_buf.data(),final_size);
+}
+
+template<typename T>
+concept available_string=is_same_v<T,string>||is_same_v<T,u32string>||is_same_v<T,u16string>||is_same_v<T,wstring>||is_same_v<T,u8string>;
+
+/// <summary>
+/// 字符串编码转换。如需指定返回类型，请使用 convert_encoding<outT>(input,from,to) 的形式调用
+/// </summary>
+/// <typeparam name="outT">返回值类型，默认为string</typeparam>
+/// <typeparam name="inT">输入值类型，无需手动指定</typeparam>
+/// <param name="input">输入字符串</param>
+/// <param name="from">源编码</param>
+/// <param name="to">目标编码</param>
+/// <returns>转换后的字符串</returns>
+template<available_string outT=string,available_string inT>
+outT convert_encoding(const inT& input,Encoding from,Encoding to=default_font){
+    unique_ptr<string>owned;
+    const string* content;//const修饰string而不是content
+    if constexpr(is_same_v<inT,string>){
+        if(from==UTF_8&&input.size()>=3&&//去掉BOM，否则会有乱码
+            static_cast<uint8_t>(input[0])==0xEF&&
+            static_cast<uint8_t>(input[1])==0xBB&&
+            static_cast<uint8_t>(input[2])==0xBF){
+            owned=make_unique<string>(input.substr(3));
+            content=owned.get();
+        }
+        else content=&input;
+    }
+    else{
+        owned=make_unique<string>(reinterpret_cast<const char*>(input.data()),input.size()*sizeof(typename inT::value_type));
+        content=owned.get();
+    }
+    string result=convert_encoding(*content,to_str(from).c_str(),to_str(to).c_str());
+    if constexpr(is_same_v<outT,string>)return result;
+    else return outT(reinterpret_cast<const typename outT::value_type*>(result.data()),result.size()/sizeof(typename outT::value_type));
+}
+
+//缓动函数：三次贝塞尔曲线
+class Cubic_Bezier {
+private:
+    double x1,y1; // 第一个控制点 P1
+    double x2,y2; // 第二个控制点 P2
+    steady_clock::time_point start=steady_clock::now();
+    double time=0;//滑动时长
+
+    // 计算贝塞尔曲线 x 分量：x(t)
+    double sampleX(double t) const {
+        double mt=1.0-t;
+        return 3.0*mt*mt*t*x1+3.0*mt*t*t*x2+t*t*t;
+    }
+
+    // 计算贝塞尔曲线 y 分量：y(t)
+    double sampleY(double t) const {
+        double mt=1.0-t;
+        return 3.0*mt*mt*t*y1+3.0*mt*t*t*y2+t*t*t;
+    }
+
+    // 计算 x(t) 对 t 的导数
+    double sampleDX(double t) const {
+        double mt=1.0-t;
+        return 3.0*mt*mt*x1+6.0*mt*t*(x2-x1)+3.0*t*t*(1.0-x2);
+    }
+
+    // 牛顿迭代求 t，使 x(t)=x
+    double solveT(double x) const {
+        constexpr int kMaxIter=8;
+        constexpr double kEps=1e-9;
+        constexpr double kMinDer=1e-12;
+
+        double t=x;
+        for(int i=0;i<kMaxIter;++i){
+            double dx=sampleX(t)-x;
+            if(abs(dx)<kEps) break;
+            double d=sampleDX(t);
+            if(abs(d)<kMinDer) break;
+            t=clamp(t-dx/d,0.0,1.0);
+        }
+        return t;
+    }
+    void set(double x1,double y1,double x2,double y2){
+        this->x1=clamp(x1,0.0,1.0);
+        this->x2=clamp(x2,0.0,1.0);
+        this->y1=y1;
+        this->y2=y2;
+    }
+public:
+    inline static array<double,4>linear={0,0,1,1},//线性缓动
+        ease={0.25,0.1,0.25,1},//标准缓动
+        ease_in={0.42,0,1,1},//缓入：慢开始，快结束
+        ease_out={0,0,0.58,1},//缓出：快开始，慢结束
+        ease_inout={0.42,0,0.58,1},//慢-快-慢，比ease重
+        standard={0.2,0.0,0.0,1.0};//（最常用）标准缓动曲线，类似ease，但更快
+
+    //设置控制点并开始动画计时。其中P同CSS cubic-bezier(x1,y1,x2,y2)（可用类内的预设），time为缓动时长
+    void set(array<double,4>P=standard,double time=0.5){
+        set(P[0],P[1],P[2],P[3]);
+        this->time=time;
+        start=steady_clock::now();
+    }
+
+
+    //"除非是按位置过渡，否则无参的get会更好用哟"
+    double get(double time) const {// 给定时间/空间比例 time∈[0,1]，返回动画进度 y
+        if(time<=0.0) return 0.0;
+        if(time>=1.0) return 1.0;
+        return sampleY(solveT(time));
+    }
+
+    //按时间返回动画进度
+    double get()const{
+        return get(duration_cast<milliseconds>(steady_clock::now()-start).count()/(time*1000));
+    }
+
+    bool easing()const{ return duration_cast<milliseconds>(steady_clock::now()-start).count()<time*1000; }
+};
+
+enum class Config{
+    confirm,error,ask,consistent
+};
+class Message_Box{
+private:
+    bool init=0;
+    int height;
+    vector<string>messages;
+    int width;
+    static int& pad,& th;//即text_height，消息内容单行文本高度
+    string message,title;
+    optional<bool>choose=nullopt;
+    float consistent_time=0;//消息框持续时长（仅consistent模式）
+    chrono::steady_clock::time_point last_time;
+public:
+    unordered_set<Config>config;
+    Encoding message_CE,title_CE;
+    void set(string message,string title="提示",const unordered_set<Config>& config={},Encoding message_CE=default_font,Encoding title_CE=default_font);
+    void draw();
+    Message_Box(){}
+    bool interact(ivec2 pos=player.ms[0].this_pos){
+        if(contains(config,Config::confirm)||contains(config,Config::ask)){
+            bool click_confirm=in_rounded_rectangle(pos,{width/4,-height/2+pad*2+th/2},width/2-pad,th+pad*2,pad);
+            if(click_confirm){ init=0;choose=true;return 1; }
+        }
+        if(contains(config,Config::ask)){
+            bool click_cancel=in_rounded_rectangle(pos,{-width/4,-height/2+pad*2+th/2},width/2-pad,th+pad*2,pad);
+            if(click_cancel){ init=0;choose=false;return 1; }
+        }
+        return 0;
+    }
+    optional<bool>get_choice(){
+        auto result=choose;choose=nullopt;
+        return result;
+    }
+    void set_consistent_time(float time){
+        last_time=chrono::steady_clock::now();
+        consistent_time=time;
+    }
+    bool wait()const{ return init&&(contains(config,Config::confirm)||contains(config,Config::ask)); }
+    inline void close(){ init=0; }
+};
+class Selection_Box{
+private:
+    static int& pad,& height;
+    vector<string>selections;
+    optional<size_t>selection;
+    int state=0;//0表示已关闭，1表示正在开启，2表示已开启，-1表示正在关闭
+    int up=0;
+    size_t max_up;
+public:
+    void set(const vector<string>selections,Encoding encoding=default_font){
+        this->selections.clear();this->selections.reserve(selections.size());
+        for(const string& i:selections)this->selections.push_back(convert_encoding(i,encoding,UTF_8));
+        up=0;max_up=(height+pad*2)*selections.size();
+        state=1;
+    }
+    void Draw();
+    void interact(ivec2 pos=player.ms[0].this_pos){
+        int k=floor(float(-window_height/2+up-pos.y)/(height+pad*2));
+        if(contains<int>(k,0,selections.size()-1))selection=k;
+        state=-1;
+    }
+    optional<int> get(){//nullopt表示还未做出选择，-1表示已放弃选择，>=0表示正常选择
+        if(!state&&!selection)return -1;
+        auto result=selection;selection=nullopt;
+        if(result)return *result;
+        return nullopt;
+    }
+    inline bool on()const{ return state!=0; }
+};
+#ifdef NO_RENDER//在不使用渲染API的环境中，占位以避免编译错误
+inline int dummy_int=0;//用哑元变量提供引用定义，保证编译通过
+inline int& Message_Box::pad=dummy_int;
+inline int& Message_Box::th=dummy_int;
+inline int& Selection_Box::pad=dummy_int;
+inline int& Selection_Box::height=dummy_int;
+
+inline void Message_Box::set(string message,string title,const unordered_set<Config>& config,Encoding message_CE,Encoding title_CE){}
+inline void Message_Box::draw(){}
+inline void Selection_Box::Draw(){}
+#endif
+enum class Page{
+    world,
+    search,
+    settings
+};
+class Input{
+private:
+    string content;
+public:
+    string* get(){ return &content; }
+    bool on()const;//当前正在输入该content
+    string read()const;
+    void write(const string& text);
+};
+struct Stage{
+    Page page;
+    Message_Box error;
+    atomic<int>keyboardHeight{0};
+    struct Input_manager{
+        shared_mutex protect;
+        string* content=nullptr;
+        string read(){
+            if(content==nullptr)return "";
+            shared_lock<shared_mutex>lock(protect);
+            return *content;
+        }
+        void write(const string& text){
+            if(content==nullptr)return;
+            lock_guard<shared_mutex>lock(protect);
+            *content=text;
+        }
+        atomic<bool>on{false};
+        atomic<size_t> cursor{0};
+    }input;
+    struct World{
+        shared_mutex protect_route;
+        bool navigating=0;
+        vector<ivec3>route;
+        size_t route_index=0;//当前应该前往的路线节点下标（之前的是已走过的），用于让路线显示保持稳定
+        ivec3 destination;
+        Input chat_text;
+        Message_Box message;
+        atomic<size_t>navigation_bar_right{0};//导航栏在右侧占据的宽度
+    }world;
+    struct Search{
+        int roll_y=0,roll_vy=0;
+        bool first_to_search=true;
+        Message_Box message;
+    }search;
+    struct Settings{
+        bool Chinese_numerical_mapping=true;//中文数字映射
+        bool allow_diagonal_movement=true;//允许导航寻路走对角线
+        bool sneak_to_floor=false;//潜行时回到地面
+        size_t navigation_mode=0;
+        size_t huge_open_air_weight=2;//极大避雨权重
+        size_t render_distance_mode=0;//渲染距离模式，0为曼哈顿距离，1为切比雪夫距离，2为欧几里得距离
+
+        int roll_y=0,roll_vy=0,roll_maxy=INT_MAX;
+        Message_Box message;
+        Selection_Box selection;
+    }settings;
+    Stage(Page page):page(page){}
+}; inline Stage stage(Page::world);
+inline bool Input::on()const{ return stage.input.on&&stage.input.content==&content; }
+inline string Input::read()const{
+    if(on())return stage.input.read();//外部写入可能不在同一线程（如Android端）
+    else return content;
+}
+inline void Input::write(const string& text){
+    if(on()) stage.input.write(text);
+    else content=text;
+}
+
+struct Location{
+    union{
+        ivec3 pos=player.position;
+        struct{ int x,y,z; };
+    };
+    string id=convert_encoding<string,string>("无编号",default_font,UTF_8);//点位编号
+    string name=convert_encoding<string,string>("无名称",default_font,UTF_8);//点位名称
+    Location()=default;
+	Location(string id,string name,Encoding encoding=default_font,ivec3 pos=player.position):pos(pos),id(move(convert_encoding(id,encoding,UTF_8))),name(move(convert_encoding(name,encoding,UTF_8))){}
+};
+bool operator==(const Location& a,const Location& b) {
+    return a.pos==b.pos&&a.id==b.id&&a.name==b.name;
+}
+
+namespace std {
+    template <>
+    struct hash<Location> {
+        std::size_t operator()(const Location& loc) const noexcept {
+            std::size_t seed=0;
+            hash_combine(seed,std::hash<std::string>{}(loc.id));
+            hash_combine(seed,std::hash<std::string>{}(loc.name));
+            hash_combine(seed,std::hash<ivec3>{}(loc.pos));
+            return seed;
+        }
+    };
+} // namespace std
+
+// 从输入流中逐行读取点位。
+// 每行格式：x y z [id] [name]
+// 前三个参数必须是整数坐标，否则跳过该行；id 和 name 可省略，省略时保留 Location 的默认值。
+// 该函数不进行编码转换，调用方应保证流内容为 UTF-8。
+inline vector<Location> read_locations_from_stream(istream& in) {
+    vector<Location> result;
+    string line;
+    bool first_line=true;
+
+    while(getline(in,line)) {
+        // 去掉 Windows 换行残留的 '\r'
+        if(!line.empty()&&line.back()=='\r')
+            line.pop_back();
+
+        // 去除 UTF-8 BOM（仅流/文件开头可能出现）
+        if(first_line) {
+            first_line=false;
+            if(line.size()>=3&&
+                static_cast<uint8_t>(line[0])==0xEF&&
+                static_cast<uint8_t>(line[1])==0xBB&&
+                static_cast<uint8_t>(line[2])==0xBF) {
+                line.erase(0,3);
+            }
+        }
+
+        istringstream line_stream(line);
+        int x,y,z;
+        if(!(line_stream>>x>>y>>z))
+            continue; // 前三个参数不是有效坐标，跳过该行
+
+        Location loc;
+        loc.x=x;
+        loc.y=y;
+        loc.z=z;
+
+        string id,name;
+        if(line_stream>>id)
+            loc.id=std::move(id);
+        if(line_stream>>name)
+            loc.name=std::move(name);
+
+        result.push_back(std::move(loc));
+    }
+    return result;
+}
+
+class locations_struct{//点位管理
+private:
+    vector<Location>src;//原始点位数据
+    vector<size_t>sorted_locations;//排序后的点位索引映射
+
+    // 计算两个u32string的Levenshtein距离
+    static int levenshteinDistance(const u32string& s1,const u32string& s2){
+        size_t m=s1.size(),n=s2.size();
+        vector<int> dp(n+1);
+        iota(dp.begin(),dp.end(),0);
+
+        for(size_t i=1; i<=m; ++i){
+            int prev=dp[0];
+            dp[0]=i;
+            for(size_t j=1; j<=n; ++j){
+                int temp=dp[j];
+                if(s1[i-1]==s2[j-1])dp[j]=prev;
+                else dp[j]=1+min(min(prev,dp[j-1]),dp[j]);
+                prev=temp;
+            }
+        }
+        return dp[n];
+    }
+
+    // 计算相似度分数（0-1之间）
+    static double similarityScore(const u32string& s1,const u32string& s2){
+        int distance=levenshteinDistance(s1,s2);
+        int maxLen=max(s1.length(),s2.length());
+        if(maxLen==0) return 1.0;
+        return 1.0-static_cast<double>(distance)/maxLen;
+    }
+
+    // 将u32string转换为小写（针对Unicode字符），并将汉字“零”~“九”转为阿拉伯数字
+    static u32string toLower(const u32string& str,bool transform_Chinese){
+        // 汉字“零”~“九”映射表，下标即对应的阿拉伯数字
+        static const u32string kCnDigits=convert_encoding<u32string,string>("零一二三四五六七八九",default_font,UTF_32);
+
+        u32string result;
+        result.reserve(str.size());
+
+        for(char32_t ch:str)// 处理ASCII大写字母
+            if(ch>=U'A'&&ch<=U'Z')result.push_back(ch+32);
+            else if(stage.settings.Chinese_numerical_mapping&&transform_Chinese){
+                if(auto pos=kCnDigits.find(ch); pos!=u32string::npos)
+                    result.push_back(U'0'+static_cast<char32_t>(pos));
+                else result.push_back(ch);
+            }
+            else result.push_back(ch);
+        return result;
+    }
+
+    // 改进的相似度计算
+    static double advancedSimilarity(const u32string& query,const u32string& target,bool transform_Chinese){
+        // 转换为小写进行比较
+        u32string qLower=toLower(query,transform_Chinese);
+        u32string tLower=toLower(target,transform_Chinese);
+
+        double score=0.0;
+
+        // 前缀匹配加分
+        if(tLower.size()>=qLower.size()&&tLower.compare(0,qLower.size(),qLower)==0)
+            score+=0.3;
+
+        // 包含匹配加分
+        if(tLower.find(qLower)!=u32string::npos)
+            score+=0.2;
+
+        // 编辑距离相似度
+        double levenshteinScore=similarityScore(qLower,tLower);
+        score+=levenshteinScore*0.5;
+
+        return min(1.0,score);
+    }
+public:
+    bool is_origin;//当前点位是否为原始点位
+    counting_semaphore<1> ready{0};//是否已完成初始化，供文字渲染器使用
+    void save()const{
+        ofstream fout(ePath("location.txt"));
+        if(!fout)throw runtime_error("地图点位数据保存失败");
+        for(const auto& loc:src)
+            fout<<loc.x<<" "<<loc.y<<" "<<loc.z<<" "
+            <<loc.id<<" "<<loc.name<<"\n";
+    }
+    void clear_search(){//清空搜索结果，恢复原始顺序
+        sorted_locations.clear();
+        sorted_locations.resize(src.size());
+        iota(sorted_locations.begin(),sorted_locations.end(),0);
+        is_origin=true;
+    }
+    void init(bool force=false){
+        static bool inited=false;
+        if(force)inited=false;
+        if(inited)return;
+        src.clear();
+        ifstream fin(ePath("location.txt"));
+        if(!fin){
+            if(fs::exists(ePath("location.txt")))
+                throw runtime_error("地图点位数据打开失败");
+            else ofstream(ePath("location.txt")).close();//创立空文件
+        }
+        else{
+            src=read_locations_from_stream(fin);
+            clear_search();//save();
+        }
+        inited=true;
+        ready.release();
+    }
+    unordered_set<Location>get_src_set()const{
+        unordered_set<Location>result;
+        for(const auto& i:src)result.insert(i);
+        return result;
+    }
+    void search(const u32string& query){
+        if(query.empty()){ clear_search();return; }
+        vector<pair<int,double>> scored_locations;
+        scored_locations.reserve(src.size());
+        for(size_t i=0;i<src.size();i++){
+            double score=advancedSimilarity(query,convert_encoding<u32string>(src[i].id,UTF_8,UTF_32),false)
+                +advancedSimilarity(query,convert_encoding<u32string>(src[i].name,UTF_8,UTF_32),true);
+            if(score>0){
+                scored_locations.emplace_back(i,score);
+            }
+        }
+        sort(scored_locations.begin(),scored_locations.end(),[this](const auto& a,const auto& b){
+            if(a.second==b.second)return Distance(vec3(src[a.first].pos)-player.position)<Distance(vec3(src[b.first].pos)-player.position);
+            else return a.second>b.second;
+        });
+        sorted_locations.clear();
+        for(const auto& p:scored_locations){
+            sorted_locations.push_back(p.first);
+        }
+        is_origin=false;
+    }
+    size_t size()const{ return sorted_locations.size(); }
+    Location& operator[](size_t index){
+        if(index>=sorted_locations.size())throw out_of_range("locations_struct索引越界");
+        return src[sorted_locations[index]];
+    }
+    void add_to_head(const Location& loc={}){
+        src.insert(src.begin(),loc);
+        if(is_origin){ sorted_locations.push_back(src.size()-1); }
+        else{
+            for(auto& idx:sorted_locations)idx++;
+            sorted_locations.insert(sorted_locations.begin(),0);
+        }
+    }
+    void push_back(const Location& loc={}){
+        src.push_back(loc);
+        sorted_locations.push_back(src.size()-1);
+    }
+    void erase(size_t index){//删除指定索引的点位
+        if(index>=sorted_locations.size())throw out_of_range("locations_struct索引越界");
+        int src_index=sorted_locations[index];
+        src.erase(src.begin()+src_index);
+        sorted_locations.erase(sorted_locations.begin()+index);
+        for(auto& idx:sorted_locations){
+            if(idx>src_index)idx--;
+        }
+    }
+}locations;
+#ifdef __ANDROID__
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_sms3dmap_MainActivity_updateKeyboardHeight(JNIEnv* env,jobject thiz,jint height){
+    stage.keyboardHeight=height;
+}
+#endif
+void Error(string message,const source_location& location=source_location::current()){
+    message="文件\""+string(location.file_name())+"\"在第"+to_string(location.line())+"行发生错误："+message;
+    stage.error.set(message,"错误",{Config::confirm,Config::error});
+    cout<<"debug_sign "<<message<<endl;
+    Log(message);
+}
+string i_s(int value) {//将int转换为string
+    array<char,32>buffer;// 缓冲区大小：考虑最大整数位数(包括负号)
+    auto [p,ec]=to_chars(buffer.data(),buffer.data()+buffer.size(),value);
+    //检查转换是否成功
+    if(ec==errc{}) {
+        // 成功：返回转换后的字符串
+        return string(buffer.data(),p);
+    }
+    else throw runtime_error("错误: i_s()的输入过大");
+}
+/// <summary>将float转换为string</summary>
+/// <param name="precision">保留至小数点后几位。默认为自动选择，即能还原该浮点数的最小位数</param>
+string f_s(float value,int precision=-1) {
+    array<char,64> buffer;
+    auto [p,ec]=precision==-1?to_chars(buffer.data(),buffer.data()+buffer.size(),value,chars_format::general)
+        :to_chars(buffer.data(),buffer.data()+buffer.size(),value,chars_format::fixed,precision);
+    if(ec==errc{}) {
+        // 成功：返回转换后的字符串
+        return string(buffer.data(),p);
+    }
+    else {
+        throw runtime_error("错误: f_s() 转换失败，缓冲区可能不足或值无效");
+    }
+}
+optional<float>s_f(string value){
+    float result;
+#ifdef __ANDROID__
+    // 在 Android 上，使用 C 标准库函数作为替代
+    char* endPtr;
+    result=std::strtof(value.data(),&endPtr);
+    if(endPtr==value.data()||*endPtr!='\0')return nullopt; // 转换失败
+    return result;
+#else
+    auto [p,ec]=from_chars(value.data(),value.data()+value.size(),result);
+    if(ec==errc{})return result;
+    else return nullopt;
+#endif
+}
+
+class clip_board{
+
+};
+
+bool copyTextToClipboard(const string& text,Encoding encoding=default_font) {
+#ifdef _WIN32
+    static const int maxRetries=5;
+    wstring wideText=convert_encoding<wstring>(text,encoding,UTF_16);
+    for(int i=0; i<maxRetries; ++i) {
+        if(!OpenClipboard(nullptr)) {
+            Sleep(20);
+            continue;
+        }
+
+        bool success=false;
+        if(EmptyClipboard()) {
+            // +1 用于存放结尾的 L'\0'
+            size_t bytes=(wideText.size()+1)*sizeof(wchar_t);
+            HGLOBAL hGlobal=GlobalAlloc(GMEM_MOVEABLE,bytes);//分配全局内存
+            if(hGlobal) {
+                wchar_t* pData=static_cast<wchar_t*>(GlobalLock(hGlobal));
+                if(pData) {//锁定内存并拷贝文本
+                    memcpy(pData,wideText.c_str(),bytes);
+                    GlobalUnlock(hGlobal);
+                    if(SetClipboardData(CF_UNICODETEXT,hGlobal)) {
+                        success=true; // 系统接管内存，不要 GlobalFree
+                    }
+                    else {
+                        GlobalFree(hGlobal);
+                    }
+                }
+                else {
+                    GlobalFree(hGlobal);
+                }
+            }
+        }
+        CloseClipboard();
+        if(success) return true;
+        Sleep(20);
+    }
+    return false;
+#elif defined(__ANDROID__)
+    string Text=convert_encoding(text,encoding,UTF_8);
+    return callAndroid<void>("copyTextToClipboard",Text);
+#endif
+}
+#ifdef _WIN32
+// 从剪贴板读取文件路径列表，失败或无文件时返回空 vector
+vector<fs::path> getFilesFromClipboard() {
+    vector<fs::path> files;
+    for(int i=0; i<5; ++i) {
+        if(!OpenClipboard(nullptr)) {
+            Sleep(20);
+            continue;
+        }
+
+        HANDLE hData=GetClipboardData(CF_HDROP);
+        if(hData) {
+            HDROP hDrop=static_cast<HDROP>(hData);
+            UINT count=DragQueryFileW(hDrop,0xFFFFFFFF,nullptr,0);
+            for(UINT idx=0; idx<count; ++idx) {
+                UINT len=DragQueryFileW(hDrop,idx,nullptr,0);
+                // 分配 len + 1 个字符（包含结尾 L'\0'）
+                std::wstring path(len+1,L'\0');
+                DragQueryFileW(hDrop,idx,&path[0],len+1);
+                path.resize(len);  // 去掉末尾的 L'\0'
+                files.push_back(fs::path(path));
+            }
+        }
+
+        CloseClipboard();
+        break;
+    }
+    return files;
+}
+
+bool copyFileToClipboard(fs::path path) {
+    if(!OpenClipboard(nullptr)) return false;
+    EmptyClipboard();
+
+    wstring filePath=fs::absolute(path).wstring();
+    // 计算所需内存：DROPFILES 结构体 + 文件路径 + 双 \0
+    size_t pathLen=(filePath.size()+1)*sizeof(wchar_t);
+    size_t totalSize=sizeof(DROPFILES)+pathLen+sizeof(wchar_t);
+    HGLOBAL hGlobal=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,totalSize);
+    if(!hGlobal) { CloseClipboard(); return false; }
+
+    DROPFILES* pDrop=(DROPFILES*)GlobalLock(hGlobal);
+    pDrop->pFiles=sizeof(DROPFILES);
+    pDrop->fWide=TRUE; // 使用宽字符
+    memcpy((char*)pDrop+sizeof(DROPFILES),filePath.c_str(),pathLen);
+    // 双 \0 已由 GMEM_ZEROINIT 保证
+    GlobalUnlock(hGlobal);
+
+    SetClipboardData(CF_HDROP,hGlobal);
+    CloseClipboard();
+    return true;
+}
+void openFileInExplorer(fs::path path){
+    wstring filePath=fs::absolute(path).wstring();
+    std::wstring args=L"/select,\""+filePath+L"\"";// 构造参数：/select,"完整路径"
+    ShellExecuteW(nullptr,L"open",L"explorer.exe",args.c_str(),nullptr,SW_SHOWNORMAL);
+}
+#endif
+vector<fs::path> load_from_local() {//从本地打开文件
+#ifdef _WIN32
+    vector<fs::path> results;
+
+    // 1. 初始化 COM（如果尚未初始化）
+    HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
+    if(FAILED(hr)) return results;
+
+    IFileOpenDialog* pFileOpen=nullptr;
+
+    // 2. 创建 FileOpenDialog 对象
+    hr=CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_ALL,
+        IID_IFileOpenDialog,
+        reinterpret_cast<void**>(&pFileOpen));
+    if(SUCCEEDED(hr)) {
+        // 3. 设置过滤器：只显示 .txt 文件
+        COMDLG_FILTERSPEC fileTypes[]={
+            {L"文本文件 (*.txt)",L"*.txt"},
+            {L"所有文件 (*.*)",L"*.*"}
+        };
+        pFileOpen->SetFileTypes(2,fileTypes);
+        pFileOpen->SetFileTypeIndex(1); // 默认选中第一个过滤器
+
+        // 4. 允许多选（可选）
+        DWORD dwOptions;
+        pFileOpen->GetOptions(&dwOptions);
+        pFileOpen->SetOptions(dwOptions|FOS_ALLOWMULTISELECT);
+
+        // 5. 显示对话框
+        hr=pFileOpen->Show(nullptr);
+
+        if(SUCCEEDED(hr)) {
+            // 6. 获取用户选择的结果
+            IShellItemArray* pItems=nullptr;
+            hr=pFileOpen->GetResults(&pItems);
+
+            if(SUCCEEDED(hr)) {
+                DWORD count=0;
+                pItems->GetCount(&count);
+
+                for(DWORD i=0; i<count; ++i) {
+                    IShellItem* pItem=nullptr;
+                    if(SUCCEEDED(pItems->GetItemAt(i,&pItem))) {
+                        PWSTR pszFilePath=nullptr;
+                        // 获取文件系统路径（如 C:\Users\...\file.txt）
+                        if(SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH,&pszFilePath))) {
+                            results.emplace_back(pszFilePath);
+                            CoTaskMemFree(pszFilePath);
+                        }
+                        pItem->Release();
+                    }
+                }
+                pItems->Release();
+            }
+        }
+        pFileOpen->Release();
+    }
+
+    CoUninitialize();
+    return results;
+#elif defined(__ANDROID__)
+
+#endif
+}
+
+// 从剪贴板读取文本，失败或为空时返回空字符串
+string getTextFromClipboard() {
+#ifdef _WIN32
+    wstring result;
+    for(int i=0; i<5; ++i) {
+        if(!OpenClipboard(nullptr)) {
+            Sleep(20);
+            continue;
+        }
+
+        HANDLE hData=GetClipboardData(CF_UNICODETEXT);
+        if(hData) {
+            wchar_t* pData=static_cast<wchar_t*>(GlobalLock(hData));
+            if(pData) {
+                result=pData;          // 自动处理结尾的 L'\0'
+                GlobalUnlock(hData);
+            }
+        }
+
+        CloseClipboard();
+        break;  // 成功打开过一次就退出重试循环
+    }
+    return convert_encoding(result,UTF_16,UTF_8);
+#elif defined(__ANDROID__)
+    return callAndroid<string>("getTextFromClipboard");
+#endif
+}
+
+#ifdef __ANDROID__
+bool shareFile(fs::path path,const string& mimiType="text/plain") {
+    return callAndroid<void>("shareFile",path.string(),mimiType);
+}
+bool importFile(const string& mimeType="text/*") {
+    return callAndroid<void>("importFile",mimeType);
+}
+#endif
+
+class faces_struct;
+extern faces_struct ChunksFaces;
+class chunks_struct {
+private:
+    shared_mutex protect_chunks,protect_chunk,protect_disk;
+
+    //以下为受protect_chunks保护的变量
+    unordered_map<ivec2,vector<char>>chunks;//压缩后的区块们
+    unordered_set<ivec2 >unsaved;//储存从硬盘读取后经过修改的区块名（chunks中与硬盘中不一致）
+    upgraded_list<ivec2 >chunks_order;//按加入内存的时间顺序储存加入chunks的区块的坐标（最新的在最后面）
+
+    //以下为受protect_chunk保护的变量
+    unordered_map<ivec2,Chunk>chunk={}; //最近被调用的一个未压缩区块的缓存（附带区块名）
+    unordered_set<ivec2 >changed;//chunk是否有修改未保存至chunks或硬盘中
+    upgraded_list<ivec2 >chunk_order;
+    unordered_map<ivec2,array<array<optional<uint8_t>,16>,16>>open_air;//储存不露天的最高y值
+
+    string to_str(ivec2& a) {
+        return i_s(a.x)+"_"+i_s(a.z);
+    }
+    vector<char>compress_chunk(const Chunk& chunk) {// 压缩区块数据到字节流
+        //LZ4 压缩需要预先分配缓冲区（最大压缩大小由LZ4_compressBound计算）
+        int max_compressed_size=LZ4_compressBound(sizeof(Chunk));
+        vector<char>compressed(max_compressed_size);
+        int actual_size=LZ4_compress_default(//压缩原始区块数据（将chunk视为连续内存块）
+            reinterpret_cast<const char*>(&chunk),
+            compressed.data(),
+            sizeof(Chunk),
+            max_compressed_size
+        );
+        if(actual_size<0)throw runtime_error("错误：lz4压缩出错");
+        compressed.resize(actual_size);//裁剪到实际压缩大小
+        return compressed;
+    }
+    Chunk decompress_chunk(const vector<char>& compressed_data) {//解压字节流到区块结构
+        Chunk chunk;
+        //解压到原始区块大小的缓冲区
+        int decompressed_size=LZ4_decompress_safe(
+            compressed_data.data(),
+            reinterpret_cast<char*>(&chunk),
+            compressed_data.size(),
+            sizeof(Chunk)
+        );
+        if(decompressed_size<0)throw runtime_error("错误：lz4解压出错");//return Chunk{};//+i_s(-decompressed_size-compressed_data.size())+"!"
+        return chunk;
+    }
+    fs::path make_path(const string& name) {
+        using namespace fs;
+        path directory=Path("region");
+        create_directories(directory);//当"区块"文件夹不存在时创建"区块"路径
+        return directory/path(name+chunk_extension);
+    }
+    static void save_block(uint8_t s,ofstream& fout,Block block) {
+        if(s<=0)return;//throw runtime_error("1");
+        fout.write((char*)&s,sizeof(s));//写入连续的相同方块个数
+        fout.write((char*)&block.first,sizeof(block.first));
+        fout.write((char*)&block.second,sizeof(block.second));
+    }
+    void save_chunk(ivec2  chunk_name,const Chunk& chunk) {//保存区块到硬盘
+        string filename=to_str(chunk_name);
+        tuple<int,int,int>k;
+        for(int y=127; y>=0; y--)
+            for(int x=15; x>=0; x--)
+                for(int z=15; z>=0; z--)
+                    if(chunk[x][y][z].first!=BlockType::air||(x==0&&y==0&&z==0)) {
+                        k=make_tuple(x,y,z);
+                        x=y=z=-1;
+                    }
+        if(k==tuple{0,0,0}){//不保存空区块
+            fs::remove(make_path(filename));
+            return;
+        }
+        ofstream fout(make_path(filename+"(保存中)"),ios::binary);
+        Block same={BlockType::air,0};
+        uint8_t s=0;
+        for(int y=0; y<=127; y++)
+            for(int x=0; x<=15; x++)
+                for(int z=0; z<=15; z++) {
+                    if(chunk[x][y][z]==same&&s<255)s++;//统计连续的相同方块个数
+                    else {//当当前方块种类变化时，结束统计并写入硬盘
+                        save_block(s,fout,same);
+                        same=chunk[x][y][z];
+                        s=1;
+                    }
+                    if(k==make_tuple(x,y,z)) {
+                        save_block(s,fout,same);
+                        s=0;
+                        x=y=z=128;
+                    }
+                }
+        if(s>0)save_block(s,fout,same);
+        fout.close();
+        fs::rename(make_path(filename+"(保存中)"),make_path(filename+"(保存完成)"));
+        fs::remove(make_path(filename));
+        fs::rename(make_path(filename+"(保存完成)"),make_path(filename));
+    }
+    void recal_open_air(ivec2 name){//其他成员函数在调用此函数时，必须先 lock_guard<shared_mutex>write(protect_chunk);，且保证chunk中有该区块
+        const Chunk& ck=chunk[name];
+        auto& open=open_air[name];
+        for(size_t x=0;x<16;x++)
+            for(size_t z=0;z<16;z++){
+                int y=127;while(y>=0&&chunk[name][x][y][z].first==BlockType::air)y--;
+                auto& op=open[x][z];
+                if(y<0)op=nullopt;
+                else op=y;
+            }
+    }
+    void cache_chunk(ivec2 name) { //其他成员函数在调用此函数时，必须先 lock_guard<shared_mutex>write(protect_chunk);
+        static bool first_cathe=1;
+        if(contains(chunk,name)&&!first_cathe)return;
+        first_cathe=0;
+        auto save_chunk_to_chunks=[&](ivec2 name,Chunk& chunk){
+            lock_guard<shared_mutex>write_to_chunks(protect_chunks);
+            chunks[name]=move(compress_chunk(chunk));
+            unsaved.insert(name);
+            chunks_order.push_back(name);//更新使用活跃顺序
+            if(chunks.size()>=max_chunks_size) {//反向LRU淘汰
+                ivec2 save_name=chunks_order.front();
+                if(contains(unsaved,save_name)) {
+                    lock_guard<shared_mutex>write_to_disk(protect_disk);
+                    save_chunk(save_name,move(decompress_chunk(chunks[save_name])));//将最久未使用的区块保存到硬盘
+                    unsaved.erase(save_name);
+                }
+                chunks.erase(save_name);
+                chunks_order.erase(save_name);
+            }
+        };
+        if(contains(chunks,name)) {
+            shared_lock<shared_mutex>read(protect_chunks);
+            chunk[name]=move(decompress_chunk(chunks[name]));//解压区块并访问数据
+        }
+        else {//如果chunks没有该区块，则从硬盘读取区块文件
+            {
+                lock_guard<shared_mutex>write(protect_disk);
+                if(fs::exists(make_path(to_str(name)+"(保存完成)"))) {
+                    fs::remove(make_path(to_str(name)));
+                    fs::rename(make_path(to_str(name)+"(保存完成)"),make_path(to_str(name)));
+                }
+            }
+            chunk[name]={};//如果硬盘无该区块的文件，则chunk为空区块
+            if(fs::exists(make_path(to_str(name)))) {
+                shared_lock<shared_mutex>read(protect_disk);
+                ifstream fin(make_path(to_str(name)),ios::binary);
+                if(!fin)throw runtime_error("错误：无法打开区块文件");
+                else {//读取文件到chunk
+                    uint8_t s=0;
+                    Block same{BlockType::air,0};
+                    string str;
+                    bool end=0;//是否已到达文件末尾
+#ifdef need_block_check//在调试阶段检查方块id是否越界
+#define block_check(name,x,y,z,block,branch) if(block.first>=BlockType::COUNT){\
+    string error=format("cache_chunk在分支{}中发生错误：不存在的方块id：{}。位置：区块({},{})，相对坐标({},{},{})。将替换为空气",branch,int(block.first),name.x,name.z,x,y,z);\
+    block.first=BlockType::air;\
+    Error(error);\
+}
+#else
+#define block_check(name,x,y,z,block,branch)
+#endif
+                    /*auto block_check=[](ivec2& name,int& x,int& y,int& z,Block& block,const string& branch){
+                        if(block.first>=BlockType::COUNT){
+                            string error=format("cache_chunk在分支{}中发生错误：不存在的方块id：{}。位置：区块({},{})，相对坐标({},{},{})。将替换为空气",branch,int(block.first),name.x,name.z,x,y,z);
+                            block.first=BlockType::air;
+                            Error(error);
+                        }
+                    };*/
+                    for(int y=0; y<=127; y++)
+                        for(int x=0; x<=15; x++)
+                            for(int z=0; z<=15; z++) {
+                                Block& block=chunk[name][x][y][z];
+                                if(end) {
+                                    block=Block(BlockType::air,0);
+                                    block_check(name,x,y,z,block,"end");
+                                    continue;
+                                }
+                                if(s>0) {
+                                    block=same;
+                                    s--;
+                                    block_check(name,x,y,z,block,"s>0");
+                                    continue;
+                                }
+                                if(!fin.read((char*)&s,sizeof(s))) {
+                                    end=1;
+                                    block={BlockType::air,0};
+                                    continue;
+                                }
+                                fin.read((char*)&same.first,sizeof(same.first));
+                                fin.read((char*)&same.second,sizeof(same.second));
+                                block=same;
+                                block_check(name,x,y,z,block,"Default");
+                                s--;
+                            }
+                    fin.close();
+#undef block_check
+                }
+            }
+        }
+        chunk_order.push_back(name);
+        if(!contains(open_air,name))recal_open_air(name);
+        if(chunk.size()>=max_chunk_size) {//chunk超限时删去最旧元素
+            ivec2 save_name=chunk_order.front();
+            if(contains(changed,save_name)||!contains(chunks,name))save_chunk_to_chunks(save_name,chunk[save_name]);
+            chunk.erase(save_name); changed.erase(save_name); chunk_order.erase(save_name);
+        }
+    }
+    void cache_chunk(int x,int z) {
+        cache_chunk({floor(x/16.0),floor(z/16.0)});
+    }
+public:
+    void auto_save_chunk_to_disk() {
+        try{
+            region_init.acquire();
+            while(1) {
+                {
+                    shared_lock<shared_mutex>read(protect_chunk);
+                    if(changed.empty()) {
+                        read.unlock();
+                        this_thread::sleep_for(chrono::seconds(1));
+                        continue;
+                    }
+                }
+                unique_lock<shared_mutex>write_to_disk(protect_disk,defer_lock);
+                unique_lock<shared_mutex>write_to_chunk(protect_chunk,defer_lock);
+                lock(write_to_disk,write_to_chunk);//同时上锁，避免死锁
+                if(changed.empty())continue;//避免*changed.begin()内存越界
+                ivec2 name=*changed.begin();
+                changed.erase(name);//该操作视为修改了chunk体系
+                Chunk ram=chunk[name];write_to_chunk.unlock();
+                save_chunk(name,ram);
+            }
+        }
+        catch(const exception& e){
+            Error("auto_save_chunk_to_disk中发生错误："+string(e.what()));
+        }
+        catch(...) {
+            Error("auto_save_chunk_to_disk中发生未知错误");
+        }
+    }
+    void auto_save_chunks_to_disk() {
+        try{
+            region_init.acquire();
+            while(1) {
+                {
+                    shared_lock<shared_mutex>read(protect_chunks);
+                    if(unsaved.empty()) {
+                        read.unlock();
+                        this_thread::sleep_for(chrono::seconds(1));
+                        continue;
+                    }
+                }
+                //LOGI("auto_save_chunks_to_disk");
+                unique_lock<shared_mutex>write_to_disk(protect_disk,defer_lock);
+                unique_lock<shared_mutex>write_to_chunks(protect_chunks,defer_lock);
+                lock(write_to_disk,write_to_chunks);//同时上锁，避免死锁
+                if(unsaved.empty())continue;//避免*unsaved.begin()内存越界
+                ivec2  name=*unsaved.begin();
+                unsaved.erase(name);
+                if(contains(changed,name)){//chunk有更新，chunks部分作废
+                    chunks.erase(name); chunks_order.erase(name);
+                }
+                else{
+                    vector<char>ram=chunks[name]; write_to_chunks.unlock();
+                    save_chunk(name,move(decompress_chunk(ram)));
+                }
+            }
+        }
+        catch(const exception& e){
+            Error("auto_save_chunks_to_disk中发生错误："+string(e.what()));
+        }
+        catch(...) {
+            Error("auto_save_chunks_to_disk中发生未知错误");
+        }
+    }
+    chunks_struct() {
+#ifndef NO_RENDER
+        thread(&chunks_struct::auto_save_chunk_to_disk,this).detach();
+        thread(&chunks_struct::auto_save_chunks_to_disk,this).detach();
+#endif
+    }
+    void save() {//保存所有区块到硬盘
+        unique_lock<shared_mutex>write_disk(protect_disk,defer_lock);
+        unique_lock<shared_mutex>write_chunk(protect_chunk,defer_lock);
+        unique_lock<shared_mutex>write_chunks(protect_chunks,defer_lock);
+        lock(write_disk,write_chunk,write_chunks);
+        while(!unsaved.empty()) {
+            ivec2 name=*unsaved.begin();
+            if(contains(changed,name)){//chunk有更新，chunks部分作废
+                chunks.erase(name); chunks_order.erase(name);
+            }
+            else save_chunk(name,move(decompress_chunk(chunks[name])));
+            unsaved.erase(name);
+        }
+        while(!changed.empty()) {
+            ivec2  name=*changed.begin();
+            save_chunk(name,chunk[name]);
+            changed.erase(name);
+        }
+    }
+    const Block operator()(int x,int y,int z) {//只用于读取，不用于写入（因为不会触发changed）
+        //LOGI("debug_sign operator() call");
+        if(y<-Ydelta||y>max_Y)return make_pair(BlockType::air,0);
+        ivec2 name={floor(x/16.0),floor(z/16.0)};
+        shared_lock<shared_mutex>read(protect_chunk);//保护判断contains(chunk,name)
+        if(!contains(chunk,name)) {
+            read.unlock();
+            lock_guard<shared_mutex>write(protect_chunk);
+            cache_chunk(x,z);
+            return chunk[name][x&15][y+Ydelta][z&15];
+        }
+        return chunk[name][x&15][y+Ydelta][z&15];
+    }
+    const Block operator()(float x,float y,float z) {
+        return this->operator()(int(floor(x)),int(floor(y)),int(floor(z)));
+    }
+    const Block operator()(vec3 pos) {
+        return this->operator()(int(floor(pos.x)),int(floor(pos.y)),int(floor(pos.z)));
+    }
+    Chunk operator[](ivec2 name) { //只用于读取，建议使用move()语义
+        shared_lock<shared_mutex>read(protect_chunk);//保护判断contains(chunk,name)
+        if(!contains(chunk,name)) {
+            read.unlock();
+            lock_guard<shared_mutex>write(protect_chunk);
+            cache_chunk(name);
+            return chunk[name];
+        }
+        return chunk[name];
+    }
+    bool is_open_air(int x,int y,int z){//返回该方块及以上是否全为空（露天）
+        ivec2 name={floor(x/16.0),floor(z/16.0)};
+        optional<uint8_t>* op=nullptr;
+        shared_lock<shared_mutex>read(protect_chunk);//保护判断contains(chunk,name)
+        if(!contains(open_air,name)) {
+            read.unlock();
+            lock_guard<shared_mutex>write(protect_chunk);
+            cache_chunk(name);
+            op=&open_air[name][x&15][z&15];
+        }
+        else op=&open_air[name][x&15][z&15];
+        if(!op->has_value())return true;
+        else return y+Ydelta>op->value();
+    }
+    int get_open_air_weight(ivec3 pos){
+        int basic_weight;
+        switch(stage.settings.huge_open_air_weight){
+        case 0:basic_weight=1;break;//关闭
+        case 1:basic_weight=20;break;//开启
+        case 2:{//自动权衡
+            if(!stage.world.navigating){ basic_weight=1;break; }
+
+            // 方式一：靠近终点时提高权值基准
+           // 距离终点 100 以内权值为 20，200 以外为 1，中间线性插值
+            basic_weight=clamp<int>(linear_map(
+                Distance(stage.world.destination-ivec3(player.position)),
+                100,200,20,1),//映射参数
+                1,20);//钳制参数
+
+            // 方式二：靠近玩家时提高权值基准
+             // 距离玩家 30 以内权值为 20，60 以外为 1，中间线性插值
+            int weight_near_player=clamp<int>(linear_map(
+                Distance(vec3(pos)-player.position),
+                30,60,20,1),
+                1,20);
+
+            // 最终权值基准取两路的最大值，兼顾"近处避雨"与"临近终点收尾"
+            basic_weight=max(basic_weight,weight_near_player);
+            break;
+        }
+        }
+        if(is_open_air(pos.x,pos.y,pos.z))return basic_weight*20;//露天方块
+        ivec2 name(pos.x/16.0,pos.z/16.0);
+        cache_chunk(name);
+        int h=pos.y;while(chunk[name][pos.x&15][h+Ydelta][pos.z&15].first==BlockType::air&&h>=-Ydelta)h++;//找到该方块上方第一个非空气方块
+        array<array<optional<uint8_t>,3>,3>open;//储存周围3*3格的露天方块最高y值
+        if(contains(pos.x&15,1,14)&&contains(pos.z&15,1,14)){//pos在区块内部
+            for(int dx=-1;dx<=1;dx++)
+                for(int dz=-1;dz<=1;dz++)
+                    if(dx!=0||dz!=0)
+                        open[dx+1][dz+1]=open_air[name][(pos.x&15)+dx][(pos.z&15)+dz];
+        }
+        else{
+            unordered_map<ivec2,vector<ivec2>>order;//按所属区块划分访问顺序以加速
+            for(int dx=-1;dx<=1;dx++)
+                for(int dz=-1;dz<=1;dz++)
+                    if(dx!=0||dz!=0)
+                        order[ivec2((pos.x+dx)/16.0,(pos.z+dz)/16.0)].emplace_back(dx,dz);
+            for(auto& [chunk_name,dpositions]:order){
+                shared_lock<shared_mutex>read(protect_chunk);
+                if(!contains(open_air,chunk_name)) {
+                    read.unlock();
+                    lock_guard<shared_mutex>write(protect_chunk);
+                    cache_chunk(chunk_name);
+                    for(auto& d:dpositions)
+                        open[d.x+1][d.z+1]=open_air[chunk_name][(pos.x+d.x)&15][(pos.z+d.z)&15];
+                }
+                else for(auto& d:dpositions)
+                    open[d.x+1][d.z+1]=open_air[chunk_name][(pos.x+d.x)&15][(pos.z+d.z)&15];
+            }
+        }
+
+        int weight=0;
+        for(int dx=-1;dx<=1;dx++)
+            for(int dz=-1;dz<=1;dz++)
+                if(dx!=0||dz!=0){
+                    auto& op=open[dx+1][dz+1];
+                    if(!op.has_value()||op.value()+1<h)
+                        weight+=(dx*dz?1:2)*basic_weight;//角落为basic_weight，接壤边为basic_weight*2
+                }
+        return weight;//weight最高为basic_weight*12
+    }
+    void write(int x,int y,int z,Block block,bool cal);//用于程序内部写入方块
+}; inline chunks_struct chunks;
+
+
+struct GPUFace {
+    int16_t position[3];//绝对坐标
+    uint8_t delta[2];//面在两个轴向上的长度
+    BlockType id;
+    uint8_t sv;
+    Facing face;
+};
+//为了能够直接将GPUFace数组上传到GPU，GPUFace必须满足以下条件：
+static_assert(is_standard_layout_v<GPUFace>,"必须是标准布局");
+static_assert(is_trivially_copyable_v<GPUFace>,"必须是平凡可复制");
+static_assert(sizeof(GPUFace)%4==0,"大小必须是4的倍数");
+
+class faces_struct {
+private:
+    bool calculating=0;
+    ivec2 last_player_chunk,player_chunk,calculating_chunk;
+    int last_dis;
+    size_t last_mode;
+    mutex need_change;
+    condition_variable cv;
+    void merge(ivec2 chunk,vector<vector<Block>>& resource,Facing facing,int k,array<vector<GPUFace>,3>& result) {
+        switch(facing) {
+        case Facing::Down:
+        case Facing::Up:
+            for(int lz=0; lz<16; lz++)
+                for(int lx=0; lx<16;) {
+                    if(resource[lx][lz].first==BlockType::air) {
+                        lx++;    //跳过空方块
+                        continue;
+                    }
+                    int rx=lx;
+                    for(; rx+1<16; rx++) //寻找在x轴上连续的相同面
+                        if(resource[lx][lz]!=resource[rx+1][lz])break;
+                    int rz=lz;
+                    for(; rz+1<16; rz++) //寻找在z轴上连续的相同面
+                        if([lx,rx,lz,rz,&resource]() { //判断在z轴上连续的面是否完全相同
+                            for(int i=lx; i<=rx; i++)
+                                if(resource[i][rz+1]!=resource[i][lz])return 1;
+                                return 0;
+                        }
+                    ())break;
+                    //记录合并后的面
+                    GPUFace face={{int16_t(chunk.x*16+lx),int16_t(k),int16_t(chunk.z*16+lz)},{uint8_t(rx-lx),uint8_t(rz-lz)},resource[lx][lz].first,resource[lx][lz].second,facing};
+                    if(clear_block.find(resource[lx][lz].first)!=clear_block.end())result[1].push_back(face);
+                    else result[0].push_back(face);
+                    for(int i=lx; i<=rx; i++) //将已合并的面标记为空，避免重复合并
+                        for(int k=lz; k<=rz; k++)
+                            resource[i][k].first=BlockType::air;
+                    lx=rx+1;//继续寻找下一个连续面
+                }
+            break;
+        case Facing::North:
+        case Facing::South:
+            for(int ly=0; ly<128; ly++)
+                for(int lx=0; lx<16;) {
+                    if(resource[lx][ly].first==BlockType::air) {
+                        lx++;    //跳过空方快
+                        continue;
+                    }
+                    int rx=lx;
+                    for(; rx+1<16; rx++) //寻找在x轴上连续的相同面
+                        if(resource[lx][ly]!=resource[rx+1][ly])break;
+                    int ry=ly;
+                    for(; ry+1<128; ry++) //寻找在y轴上连续的相同面
+                        if([lx,rx,ly,ry,&resource]() { //判断在y轴上连续的面是否完全相同
+                            for(int i=lx; i<=rx; i++)
+                                if(resource[i][ry+1]!=resource[i][ly])return 1;
+                                return 0;
+                        }
+                    ())break;
+                    GPUFace face={{int16_t(chunk.x*16+lx),int16_t(ly-Ydelta),int16_t(k)},{uint8_t(rx-lx),uint8_t(ry-ly)},resource[lx][ly].first,resource[lx][ly].second,facing};
+                    if(clear_block.find(resource[lx][ly].first)!=clear_block.end())result[1].push_back(face);
+                    else result[0].push_back(face);//记录合并后的面
+                    for(int i=lx; i<=rx; i++) //将已合并的面标记为空，避免重复合并
+                        for(int k=ly; k<=ry; k++)
+                            resource[i][k].first=BlockType::air;
+                    lx=rx+1;//继续寻找下一个连续面
+                }
+            break;
+        case Facing::West:
+        case Facing::East:
+            for(int ly=0; ly<128; ly++)
+                for(int lz=0; lz<16;) {
+                    if(resource[ly][lz].first==BlockType::air) {
+                        lz++;    //跳过空方快
+                        continue;
+                    }
+                    int rz=lz;
+                    for(; rz+1<16; rz++) //寻找在z轴上连续的相同面
+                        if(resource[ly][lz]!=resource[ly][rz+1])break;
+                    int ry=ly;
+                    for(; ry+1<128; ry++) //寻找在y轴上连续的相同面
+                        if([ly,lz,rz,ry,&resource]() { //判断在y轴上连续的面是否完全相同
+                            for(int k=lz; k<=rz; k++)
+                                if(resource[ry+1][k]!=resource[ly][k])return 1;
+                                return 0;
+                        }
+                    ())break;
+                    GPUFace face={{int16_t(k),int16_t(ly-Ydelta),int16_t(chunk.second*16+lz)},{uint8_t(rz-lz),uint8_t(ry-ly)},resource[ly][lz].first,resource[ly][lz].second,facing};
+                    if(clear_block.find(resource[ly][lz].first)!=clear_block.end())result[1].push_back(face);
+                    else result[0].push_back(face);//记录合并后的面
+                    for(int k=ly; k<=ry; k++) //将已合并的面标记为空，避免重复合并
+                        for(int i=lz; i<=rz; i++)
+                            resource[k][i].first=BlockType::air;
+                    lz=rz+1;//继续寻找下一个连续面
+                }
+        }
+    }
+    void Merge(ivec2 chunk,vector<vector<vector<Block>>>& resource,Facing facing,array<vector<GPUFace>,3>& result) {
+        switch(facing) {
+        case Facing::Down:
+        case Facing::Up:
+            for(int y=0; y<128; y++)
+                for(int lz=0; lz<16; lz++)
+                    for(int lx=0; lx<16;) {
+                        if(resource[lx][y][lz].first==BlockType::air) {
+                            lx++;    //跳过空方快
+                            continue;
+                        }
+                        int rx=lx;
+                        for(; rx+1<16; rx++) //寻找在x轴上连续的相同面
+                            if(resource[lx][y][lz]!=resource[rx+1][y][lz])break;
+                        int rz=lz;
+                        for(; rz+1<16; rz++) //寻找在z轴上连续的相同面
+                            if([lx,rx,y,lz,rz,&resource]() { //判断在z轴上连续的面是否完全相同
+                                for(int i=lx; i<=rx; i++)
+                                    if(resource[i][y][rz+1]!=resource[i][y][lz])return 1;
+                                    return 0;
+                            }
+                        ())break;
+                        //记录合并后的面
+                        GPUFace face={{int16_t(chunk.x*16+lx),int16_t(y-Ydelta),int16_t(chunk.z*16+lz)},{uint8_t(rx-lx),uint8_t(rz-lz)},resource[lx][y][lz].first,resource[lx][y][lz].second,facing};
+                        if(clear_block.find(resource[lx][y][lz].first)!=clear_block.end())result[1].push_back(face);
+                        else result[0].push_back(face);
+                        for(int i=lx; i<=rx; i++) //将已合并的面标记为空，避免重复合并
+                            for(int k=lz; k<=rz; k++)
+                                resource[i][y][k].first=BlockType::air;
+                        lx=rx+1;//继续寻找下一个连续面
+                    }
+            break;
+        case Facing::North:
+        case Facing::South:
+            for(int z=0; z<16; z++)
+                for(int ly=0; ly<128; ly++)
+                    for(int lx=0; lx<16;) {
+                        if(resource[lx][ly][z].first==BlockType::air) {
+                            lx++;    //跳过空方快
+                            continue;
+                        }
+                        int rx=lx;
+                        for(; rx+1<16; rx++) //寻找在x轴上连续的相同面
+                            if(resource[lx][ly][z]!=resource[rx+1][ly][z])break;
+                        int ry=ly;
+                        for(; ry+1<128; ry++) //寻找在y轴上连续的相同面
+                            if([lx,rx,ly,z,ry,&resource]() { //判断在y轴上连续的面是否完全相同
+                                for(int i=lx; i<=rx; i++)
+                                    if(resource[i][ry+1][z]!=resource[i][ly][z])return 1;
+                                    return 0;
+                            }
+                        ())break;
+                        GPUFace face={{int16_t(chunk.x*16+lx),int16_t(ly-Ydelta),int16_t(chunk.z*16+z)},{uint8_t(rx-lx),uint8_t(ry-ly)},resource[lx][ly][z].first,resource[lx][ly][z].second,facing};
+                        if(clear_block.find(resource[lx][ly][z].first)!=clear_block.end())result[1].push_back(face);
+                        else result[0].push_back(face);//记录合并后的面
+                        for(int i=lx; i<=rx; i++) //将已合并的面标记为空，避免重复合并
+                            for(int k=ly; k<=ry; k++)
+                                resource[i][k][z].first=BlockType::air;
+                        lx=rx+1;//继续寻找下一个连续面
+                    }
+            break;
+        case Facing::East:
+        case Facing::West:
+            for(int x=0; x<16; x++)
+                for(int ly=0; ly<128; ly++)
+                    for(int lz=0; lz<16;) {
+                        if(resource[x][ly][lz].first==BlockType::air) {
+                            lz++;    //跳过空方快
+                            continue;
+                        }
+                        int rz=lz;
+                        for(; rz+1<16; rz++) //寻找在z轴上连续的相同面
+                            if(resource[x][ly][lz]!=resource[x][ly][rz+1])break;
+                        int ry=ly;
+                        for(; ry+1<128; ry++) //寻找在y轴上连续的相同面
+                            if([x,ly,lz,rz,ry,&resource]() { //判断在y轴上连续的面是否完全相同
+                                for(int k=lz; k<=rz; k++)
+                                    if(resource[x][ry+1][k]!=resource[x][ly][k])return 1;
+                                    return 0;
+                            }
+                        ())break;
+                        GPUFace face={{int16_t(chunk.x*16+x),int16_t(ly-Ydelta),int16_t(chunk.z*16+lz)},{uint8_t(rz-lz),uint8_t(ry-ly)},resource[x][ly][lz].first,resource[x][ly][lz].second,facing};
+                        if(clear_block.find(resource[x][ly][lz].first)!=clear_block.end())result[1].push_back(face);
+                        else result[0].push_back(face);//记录合并后的面
+                        for(int k=ly; k<=ry; k++) //将已合并的面标记为空，避免重复合并
+                            for(int i=lz; i<=rz; i++)
+                                resource[x][k][i].first=BlockType::air;
+                        lz=rz+1;//继续寻找下一个连续面
+                    }
+        }
+    }
+    void merge_faces(ivec2 chunk) { //面合并算法
+        array<vector<GPUFace>,3>result;
+        auto ck=move(chunks[chunk]);
+        for(Facing facing=Facing(0); facing<Facing::COUNT; facing++) {
+            vector<vector<vector<Block>>>faces(16,vector<vector<Block>>(128,vector<Block>(16,{BlockType::air,0})));
+            for(int x=0; x<16; x++) //寻找未被遮挡的面并记录方块ID到faces中
+                for(int y=0; y<128; y++)
+                    for(int z=0; z<16; z++){
+                        if(ck[x][y][z].first==BlockType::air)continue;
+                        if(contains(instance_block,ck[x][y][z].first)) {
+                            if(facing==Facing::Down)
+                                result[2].push_back({int16_t(chunk.x*16+x),int16_t(y-Ydelta),int16_t(chunk.z*16+z),0,0,ck[x][y][z].first,ck[x][y][z].second,facing});
+                            continue;
+                        }
+                        switch(facing) {
+                        case Facing::Down:
+                            if(y>0)if(!contains(clear_block,ck[x][y-1][z].first))continue;
+                            break;
+                        case Facing::Up:
+                            if(y<127)if(!contains(clear_block,ck[x][y+1][z].first))continue;
+                            break;
+                        case Facing::North:
+                            if(z>0)if(!contains(clear_block,ck[x][y][z-1].first))continue;
+                            break;
+                        case Facing::South:
+                            if(z<15)if(!contains(clear_block,ck[x][y][z+1].first))continue;
+                            break;
+                        case Facing::West:
+                            if(x>0)if(!contains(clear_block,ck[x-1][y][z].first))continue;
+                            break;
+                        case Facing::East:
+                            if(x<15)if(!contains(clear_block,ck[x+1][y][z].first))continue;
+                            break;
+                        }
+                        faces[x][y][z]=chunks[chunk][x][y][z];//未被遮挡
+                    }
+            Merge(chunk,faces,facing,result);
+        }
+        lock_guard<mutex>lock(changing);
+        faces[chunk].swap(result);
+        calculated.insert(chunk);
+    }
+    bool unchanged(bool set=false){
+        player_chunk={player.x/16.0,player.z/16.0};
+        bool y=true;
+        if(last_player_chunk!=player_chunk){
+            if(set)last_player_chunk=player_chunk;
+            y=false;
+        }
+        if(last_dis!=view_distance){
+            if(set)last_dis=view_distance;
+            y=false;
+        }
+        if(last_mode!=stage.settings.render_distance_mode){
+            if(set)last_mode=stage.settings.render_distance_mode;
+            y=false;
+        }
+        return y;
+    }
+    void auto_cache_faces() {
+        try{
+            region_init.acquire();
+            while(1) {
+                unchanged(1);
+                unordered_set<ivec2 >unnamed;
+                do{
+                    unnamed=calculated;//未被提及，即需要删除的区块坐标集合
+                    last_player_chunk={floor(player.x/16),floor(player.z/16)};
+                    auto process_chunk=[&](int dx,int dz){
+                        calculating_chunk=make_pair(
+                            last_player_chunk.first+dx,
+                            last_player_chunk.second+dz);
+                        unnamed.erase(calculating_chunk);
+                        if(!contains(calculated,calculating_chunk)) {
+                            calculating=1;
+                            merge_faces(calculating_chunk);
+                            //cached=0;//触发提前退出，回到while开头重新扫描
+                            lock_guard<mutex>lock2(changing);
+                            if(calculating)calculated.insert(calculating_chunk);
+                        }
+                    };
+                    if(stage.settings.render_distance_mode==0)//曼哈顿距离模式
+                        for(int i=0; i<=view_distance&&unchanged(); i++) //以玩家所在区块为中心，按照曼哈顿距离从近到远的顺序计算需要的区块的面
+                            for(int j=0; j<2*i+1&&unchanged(); j++)
+                                for(int k=-1; k<=1&&unchanged(); k+=2)
+                                    process_chunk(k*(i-abs(i-j)),i-j);
+                    else if(stage.settings.render_distance_mode==1)//切比雪夫距离模式
+                        for(int d=0; d<=view_distance&&unchanged(); d++) {
+                            if(d==0){ process_chunk(0,0);continue; }//中心点单独处理
+                            for(int dz:{-d,d})//上下边：dz=±d，dx从-d到d
+                                for(int dx=-d; dx<=d&&unchanged(); dx++)
+                                    process_chunk(dx,dz);
+                            for(int dx:{-d,d})//左右边：dx=±d，dz从-d+1到d-1（避免重复处理角点）
+                                for(int dz=-d+1; dz<=d-1&&unchanged(); dz++)
+                                    process_chunk(dx,dz);
+                        }
+                    else//欧几里得距离
+                        for(size_t r2=0;r2<=view_distance*view_distance&&unchanged();r2++){
+                            if(r2==0){ process_chunk(0,0);continue; }
+                            ivec2 d(0,r2);
+                            vector<ivec2>cks;
+                            while(d.z>=d.x){//1/8圆环-寻点
+                                int dr=d.x*d.x+d.z*d.z-r2;
+                                if(dr==0){ cks.push_back(d);d.x++; }
+                                if(dr<0)d.x++;
+                                else if(dr>0)d.z--;
+                            }
+                            for(ivec2& i:cks){//8向对称-计算
+                                if(!unchanged())break;
+                                if(i.x==0||i.x==i.z)
+                                    for(int s=0;s<4&&unchanged();s++){
+                                        auto [dx,dz]=i;
+                                        if(s&1)swap(dx,dz);
+                                        if(s==1||s==2)dz=-dz;
+                                        if(s>=2)dx=-dx;
+                                        process_chunk(dx,dz);
+                                    }
+                                else for(int s=0;s<8&&unchanged();s++){
+                                    auto [dx,dz]=i;
+                                    if(s&1)swap(dx,dz);
+                                    if(2<=s&&s<=5)dz=-dz;
+                                    if(s>=4)dx=-dx;
+                                    process_chunk(dx,dz);
+                                }
+                            }
+                        }
+                } while(!unchanged(1));
+                for(auto& ck:unnamed) { //删除不再需要的区块
+                    {
+                        lock_guard<mutex>lock2(changing);
+                        calculated.erase(ck);
+                    }
+                    faces.erase(ck);
+                }
+                unique_lock<mutex>lock(need_change);
+                cv.wait(lock,[&] { return !unchanged(); });
+            }
+        }
+        catch(const exception& e){
+            Error("auto_cache_faces中发生错误："+string(e.what()));
+        }
+        catch(...) {
+            Error("auto_cache_faces中发生未知错误");
+        }
+    }
+public:
+    mutex changing;
+    unordered_set<ivec2 >calculated;//储存已计算过面的区块坐标
+    unordered_map<ivec2,array<vector<GPUFace>,3>>faces;//储存区块坐标与面列表的映射
+    /// <summary>
+    /// 重新计算整个区块的面合并，以在屏幕上显示新方块。
+    /// </summary>
+    /// <param name="chunk">区块坐标</param>
+    void recal_chunk(ivec2 chunk) {
+        if(chunk==calculating_chunk) {
+            calculating=0;    //将auto_cache_faces的计算标记为无效，使其重新计算
+            return;
+        }
+        merge_faces(chunk);
+    }
+    /// <summary>
+    /// 重新计算整个区块的面合并，以在屏幕上显示新方块。
+    /// </summary>
+    /// <param name="x">该区块中某一个方块的x坐标</param>
+    /// <param name="z">该区块中某一个方块的z坐标</param>
+    void recal_chunk(int x,int z) {
+        recal_chunk({floor(x/16.0),floor(z/16.0)});
+    }
+    void CacheFaces() {
+        if(!unchanged())cv.notify_one();
+    }
+    /// <summary>
+    /// 将单个方块添加至面合并结果中，以在屏幕上显示新方块。
+    /// </summary>
+    void add_block(int x,int y,int z) {
+        //约定：小接触面=(x,y,z)的面与其接触的大小为1*1的面；
+        //大接触面=小接触面所在平面与区块的交集
+        //近接触面=(x,y,z)的面所在平面与区块的交集
+        if(y<-Ydelta||y>max_Y)return;
+        ivec2 chunk={floor(x/16.0),floor(z/16.0)};
+        if(calculated.find(chunk)==calculated.end()) {
+            recal_chunk(chunk);
+            return;
+        }
+        if(chunk==calculating_chunk) {
+            calculating=0;    //将auto_cache_faces的计算标记为无效，使其重新计算
+            return;
+        }
+        vector<vector<Block>>resource[6][2];//储存小接触面，其中resource[face][0]为近小接触面，resource[face][1]为远小接触面
+        //初始化resource
+        for(int i=0; i<2; i++)
+            for(Facing facing=Facing(0); facing<Facing(6); facing++)
+                switch(facing) {
+                case Facing::Down:
+                case Facing::Up:
+                    resource[int(facing)][i].resize(16,vector<Block>(16,{BlockType::air,0}));
+                    break;
+                case Facing::North:
+                case Facing::South:
+                    resource[int(facing)][i].resize(16,vector<Block>(128,{BlockType::air,0}));
+                    break;
+                case Facing::West:
+                case Facing::East:
+                    resource[int(facing)][i].resize(128,vector<Block>(16,{BlockType::air,0}));
+                    break;
+                }
+        array<vector<GPUFace>,3>result;
+        for(int i=0; i<3; i++)result[i].reserve(faces[chunk][i].size());
+        for(int i=0; i<2; i++)
+            for(auto& j:faces[chunk][i]) { //寻找大接触面，并记录到resource中
+                switch(j.face) {
+                case Facing::Down:
+                case Facing::Up: {
+                    int k=j.position[1]==y?0:j.position[1]+(j.face==Facing::Up?1:-1)==y?1:-1;
+                    if(k==-1) {
+                        result[i].push_back(j);//如果接触面不在被修改方块的上下，则该面不受影响，直接加入结果
+                        break;
+                    }
+                    int x=j.position[0]&15,z=j.position[2]&15;//计算相对坐标
+                    for(int dx=0; dx<=j.delta[0]; dx++)
+                        for(int dz=0; dz<=j.delta[1]; dz++)
+                            resource[int(j.face)][k][x+dx][z+dz]={j.id,j.sv};
+                    break;
+                }
+                case Facing::North:
+                case Facing::South: {
+                    int k=j.position[2]==z?0:j.position[2]+(j.face==Facing::South?1:-1)==z?1:-1;
+                    if(k==-1) {
+                        result[i].push_back(j);//如果接触面不在被修改方块的南北，则该面不受影响，直接加入结果
+                        break;
+                    }
+                    int x=j.position[0]&15,y=j.position[1]+Ydelta;//计算相对坐标
+                    for(int dx=0; dx<=j.delta[0]; dx++)
+                        for(int dy=0; dy<=j.delta[1]; dy++)
+                            resource[int(j.face)][k][x+dx][y+dy]={j.id,j.sv};
+                    break;
+                }
+                case Facing::West:
+                case Facing::East: {
+                    int k=j.position[0]==x?0:j.position[0]+(j.face==Facing::East?1:-1)==x?1:-1;
+                    if(k==-1) {
+                        result[i].push_back(j);//如果接触面不在被修改方块的东西，则该面不受影响，直接加入结果
+                        break;
+                    }
+                    int y=j.position[1]+Ydelta,z=j.position[2]&15;//计算相对坐标
+                    for(int dz=0; dz<=j.delta[0]; dz++)
+                        for(int dy=0; dy<=j.delta[1]; dy++)
+                            resource[int(j.face)][k][y+dy][z+dz]={j.id,j.sv};
+                    break;
+                }
+                }
+
+            }
+        for(auto& i:faces[chunk][2])
+            if(i.position[0]!=x||i.position[1]!=y||i.position[2]!=z)result[2].push_back(i);
+
+        auto ck=move(chunks[chunk]);
+        for(Facing facing=Facing(0); facing<Facing(6); facing++) { //更新小接触面
+            switch(facing) {
+            case Facing::Down:
+            case Facing::Up: {
+                Block this_block=ck[x&15][y+Ydelta][z&15];
+                if(contains(instance_block,this_block.first)) {
+                    if(facing==Facing::Down)//添加该实例方块
+                        result[2].push_back({int16_t(x),int16_t(y),int16_t(z),0,0,this_block.first,this_block.second,facing});
+                    resource[int(facing)][0][x&15][z&15]={BlockType::air,0};
+                }
+                else resource[int(facing)][0][x&15][z&15]=this_block;
+                int k=facing==Facing::Up?-1:1;
+                bool this_is_clear=contains(clear_block,this_block.first);//近小接触面是否为透明方块
+                if(0<=y+Ydelta-k&&y+Ydelta-k<128)
+                    if(!contains(clear_block,ck[x&15][y+Ydelta-k][z&15].first))
+                        resource[int(facing)][0][x&15][z&15]={BlockType::air,0}; //删去被遮挡的近小接触面
+                if(!this_is_clear)
+                    resource[int(facing)][1][x&15][z&15]={BlockType::air,0}; //删去被遮挡的远小接触面
+                else if(0<=y+Ydelta+k&&y+Ydelta+k<128)
+                    if(!contains(instance_block,ck[x&15][y+Ydelta+k][z&15].first))
+                        resource[int(facing)][1][x&15][z&15]=ck[x&15][y+Ydelta+k][z&15];//添加未被遮挡的远小接触面
+                merge(chunk,resource[int(facing)][0],facing,y,result);
+                merge(chunk,resource[int(facing)][1],facing,y+k,result);
+                break;
+            }
+            case Facing::North:
+            case Facing::South: {
+                Block this_block=ck[x&15][y+Ydelta][z&15];
+                if(contains(instance_block,this_block.first))resource[int(facing)][0][x&15][y+Ydelta]={BlockType::air,0};
+                else resource[int(facing)][0][x&15][y+Ydelta]=this_block;
+                int k=facing==Facing::South?-1:1;
+                bool this_is_clear=contains(clear_block,this_block.first);//近小接触面是否为透明方块
+                if(floor((z-k)/16.0)==chunk.second)
+                    if(!contains(clear_block,ck[x&15][y+Ydelta][(z-k)&15].first))
+                        resource[int(facing)][0][x&15][y+Ydelta]={BlockType::air,0}; //删去被遮挡的近小接触面
+                if(!this_is_clear)
+                    resource[int(facing)][1][x&15][y+Ydelta]={BlockType::air,0}; //删去被遮挡的远小接触面
+                else if(floor((z+k)/16.0)==chunk.second)
+                    if(!contains(instance_block,ck[x&15][y+Ydelta][(z+k)&15].first))
+                        resource[int(facing)][1][x&15][y+Ydelta]=ck[x&15][y+Ydelta][(z+k)&15];//添加未被遮挡的远小接触面
+                merge(chunk,resource[int(facing)][0],facing,z,result);
+                merge(chunk,resource[int(facing)][1],facing,z+k,result);
+                break;
+            }
+            case Facing::West:
+            case Facing::East: {
+                Block this_block=ck[x&15][y+Ydelta][z&15];
+                if(contains(instance_block,this_block.first))resource[int(facing)][0][y+Ydelta][z&15]={BlockType::air,0};
+                else resource[int(facing)][0][y+Ydelta][z&15]=this_block;
+                int k=facing==Facing::East?-1:1;
+                bool this_is_clear=contains(clear_block,this_block.first);//近小接触面是否为透明方块
+                if(floor((x-k)/16.0)==chunk.first)
+                    if(!contains(clear_block,ck[(x-k)&15][y+Ydelta][z&15].first))
+                        resource[int(facing)][0][y+Ydelta][z&15]={BlockType::air,0}; //删去被遮挡的近小接触面
+                if(!this_is_clear)
+                    resource[int(facing)][1][y+Ydelta][z&15]={BlockType::air,0}; //删去被遮挡的远小接触面
+                else if(floor((x+k)/16.0)==chunk.first)
+                    if(!contains(instance_block,ck[(x+k)&15][y+Ydelta][z&15].first))
+                        resource[int(facing)][1][y+Ydelta][z&15]=ck[(x+k)&15][y+Ydelta][z&15];//添加未被遮挡的远小接触面
+                merge(chunk,resource[int(facing)][0],facing,x,result);
+                merge(chunk,resource[int(facing)][1],facing,x+k,result);
+                break;
+            }
+            }
+        }
+        lock_guard<mutex>lock(changing);
+        faces[chunk].swap(result);
+    }
+    faces_struct():last_player_chunk{floor(player.x/16),floor(player.z/16)} {
+#ifndef NO_RENDER
+        thread(&faces_struct::auto_cache_faces,this).detach();
+#endif
+    }
+}; inline faces_struct ChunksFaces;
+/// <summary>
+/// 在指定的绝对坐标位置写入一个方块
+/// </summary>
+/// <param name="x">目标位置的 x 坐标</param>
+/// <param name="y">目标位置的 y 坐标。范围[-Ydelta, 127-Ydelta]</param>
+/// <param name="z">目标位置的 z 坐标</param>
+/// <param name="block">要写入的位置的方块数据</param>
+/// <param name="cal">默认为true。表示写入后是否将该方块添加至面合并结果中，以在屏幕上显示新方块（有一定性能损耗）。
+/// 如果选择false，则需要手动调用ChunksFaces.add_block(x,y,z)来将单个方块添加至面合并结果中，或使用ChunksFaces.recal_chunk来重新计算整个区块的面合并，才能在屏幕上显示新方块。
+/// 选择false可以在需要写入大量方块时提高性能，但可能会导致屏幕上显示的方块与实际数据不一致，直到调用add_block或recal_chunk为止。
+/// </param>
+inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
+    if(y<-Ydelta||y>max_Y)return;
+    ivec2 name={floor(x/16.0),floor(z/16.0)};
+    {
+        lock_guard<shared_mutex>write_to_chunk(protect_chunk);
+        cache_chunk(x,z);
+        chunk[name][x&15][y+Ydelta][z&15]=block;
+        changed.insert(name);
+
+        //更新方块露天数据
+        auto& op=open_air[name][x&15][z&15];
+        if(block.first==BlockType::air){
+            int lowest=y-1+Ydelta;
+            while(lowest>=0&&chunk[name][x&15][lowest][z&15].first==BlockType::air)
+                lowest--;
+            if(lowest<0)op=nullopt;
+            else op=lowest;
+        }
+        else op=max<uint8_t>(op.value_or(0),y+Ydelta);
+
+        lock_guard<shared_mutex>write_to_chunks(protect_chunks);
+        if(contains(chunks,name)){
+            chunks.erase(name); unsaved.erase(name); chunks_order.erase(name);
+        }
+    }
+    if(cal)ChunksFaces.add_block(x,y,z);//recal_chunk(x,z)
+}
+bool is_int(float a) {
+    return abs(int(a)-a)==0;    //是整数
+}
+/// <summary>
+/// 获取鼠标指向的方块坐标。如果指向空方块且未开启安全放置模式，则返回空值
+/// </summary>
+/// <param name="pos">玩家位置</param>
+/// <param name="direct">视线方向</param>
+/// <param name="set">是否为放置模式（放置模式下会往回一格到最后一个空方块）</param>
+/// <param name="safe_set">是否为安全放置模式。安全放置模式下，当指向空方块时，返回沿视线较近空方块的坐标</param>
+/// <returns></returns>
+optional<ivec3>point_block(vec3 pos,vec3 direct,bool set=0,bool safe_set=1) {
+    vec3 xyz={pos.x,pos.y,pos.z};
+    vec3 safe;//用于储存放置模式下指向空方块时返回的坐标
+    int axis=-1;
+    for(int k=1; k<=30; k++) {//触控距离为30个方块
+        float dis=FLT_MAX;
+        for(int i=0; i<=2; i++) {//寻找离下一个整数点（xyz至少有一个是整数）最近的距离，存在dis中
+            if(direct[i]==0)continue;
+            float derta=((direct[i]>0?ceil(xyz[i])+is_int(xyz[i]):(floor(xyz[i])-is_int(xyz[i])))-xyz[i])/direct[i];
+            if(abs(derta)<abs(dis)) {
+                dis=derta;
+                axis=i;
+            }
+        }
+        if(axis==-1){//视线方向为0
+            if(set&&safe_set)return pos;
+            else return nullopt;
+        }
+        float XYZ[3];
+        for(int i=0; i<=2; i++) {
+            if(axis==i)xyz[i]=direct[i]>0?ceil(xyz[i])+is_int(xyz[i]):(floor(xyz[i])-is_int(xyz[i]));//将xyz中沿视线方向的坐标移至下一个整数点
+            else xyz[i]+=dis*direct[i];//移至下一个整数点
+            XYZ[i]=xyz[i];
+            if(is_int(XYZ[i])&&direct[i]<0)XYZ[i]--;
+            if(k==5)safe[i]=XYZ[i];
+        }
+        if(chunks(floor(XYZ[0]),floor(XYZ[1]),floor(XYZ[2])).first!=BlockType::air) {//不是空方块
+            if(set)//如果是放置模式，就要往回一格到最后一个空方块
+                for(int i=0; i<=2; i++) {
+                    xyz[i]-=dis*direct[i];
+                    XYZ[i]=xyz[i];
+                    if(is_int(xyz[i])&&direct[i]<0)XYZ[i]--;
+                }
+            return ivec3{int(floor(XYZ[0])),int(floor(XYZ[1])),int(floor(XYZ[2]))};
+        }
+    }//以下为指向空气的情况
+    if(set&&safe_set)//如果是安全放置模式，则返回沿视线较近的不受身体阻挡的空方块的坐标
+        return safe;
+    else return nullopt;//否则返回空值
+}
+static bool contact(vec3 pos,Facing facing) {
+    switch(facing) {
+    case Facing::North:
+    case Facing::South:
+        for(int i=0; i<4; i++){
+            if(i%2&&is_int(pos.x+0.3))continue;//贴墙不算接触进墙
+            if(i/2&&is_int(pos.y+player_height))continue;
+            if(chunks(vec3(pos.x+((i%2)?0.3:-0.3),pos.y+(i/2)*player_height,pos.z+(facing==Facing::South?0.3:-0.3))).first!=BlockType::air)
+                return 1;
+        }
+        return 0;
+    case Facing::West:
+    case Facing::East:
+        for(int i=0; i<4; i++){
+            if(i%2&&is_int(pos.z+0.3))continue;
+            if(i/2&&is_int(pos.y+player_height))continue;
+            if(chunks(vec3(pos.x+(facing==Facing::East?0.3:-0.3),pos.y+(i/2)*player_height,pos.z+((i%2)?0.3:-0.3))).first!=BlockType::air)
+                return 1;
+        }
+        return 0;
+    }
+}
+static bool contact(vec3 pos,bool sneaking=0) {
+    unordered_set<ivec3>blocks;
+    for(int i=0; i<4; i++){
+        vec3 position=vec3(pos.x+((i/2)?0.3:-0.3),pos.y,pos.z+((i%2)?0.3:-0.3));
+        if(sneaking){
+            blocks.insert(ivec3(position));
+            if(is_int(position.x)&&!(i/2))blocks.insert(ivec3(position)+ivec3{-1,0,0});//贴边也算接触
+            if(is_int(position.z)&&!(i%2))blocks.insert(ivec3(position)+ivec3{0,0,-1});
+        }
+        else{
+            if((i/2)&&is_int(position.x))continue;
+            if((i%2)&&is_int(position.z))continue;
+            blocks.insert(ivec3(position));
+        }
+    }
+    for(const auto& i:blocks)if(chunks(i).first!=BlockType::air)return 1;
+    return 0;
+}
+int sign(float x){
+    if(x==0)return 0;
+    return signbit(x)?-1:1;
+}
+static void control(vec3 delta){
+    //for(int i=0;i<3;i++)if(abs(delta[i])>1)delta[i]=sign(delta[i]);
+    if(player.mode!=gamemode::visitor)player.position+=delta;
+    else {
+        if(delta.y!=0){
+            //if(is_int(player.y)&&contact(player.position+vec3(0,-1,0))){}//在地面上
+            player.y+=delta.y;
+            if(contact(player.position+vec3(0,-is_int(player.y),0))) {
+                player.y=ceil(player.y);
+                if(player.vy<0)player.vy=0;
+            }
+            else if(vec3 pos=player.position+vec3{0,player_height,0}; contact(pos)){//is_int(pos.y)?0:
+                player.y=floor(player.y+player_height)-player_height;
+                if(!player.space_pressing)player.vy=0;
+            }
+        }
+        bool landed;
+        if(delta.x!=0){
+            if(player.shift_pressing)landed=contact(player.position+vec3(0,-is_int(player.y),0));
+            player.x+=delta.x;
+            if(contact(player.position,delta.x>0?Facing::East:Facing::West)) {//触墙反弹
+                if(delta.x>0)player.x=floor(player.x+0.3)-0.3;
+                else player.x=ceil(player.x-0.3)+0.3;
+            }
+            else if(player.shift_pressing&&landed)//潜行
+                if(!contact(player.position+vec3(0,-is_int(player.y),0))){
+                    if(delta.x>0)player.x=floor(player.x-0.3)+0.29;
+                    else player.x=ceil(player.x+0.3)-0.29;
+                }
+        }
+        if(delta.z!=0){
+            if(player.shift_pressing)landed=contact(player.position+vec3(0,-is_int(player.y),0));
+            player.z+=delta.z;
+            if(contact(player.position,delta.z>0?Facing::South:Facing::North)) {
+                if(delta.z>0)player.z=floor(player.z+0.3)-0.3;
+                else player.z=ceil(player.z-0.3)+0.3;
+            }
+            else if(player.shift_pressing&&landed)
+                if(!contact(player.position+vec3(0,-is_int(player.y),0))){
+                    if(delta.z>0)player.z=floor(player.z-0.3)+0.29;
+                    else player.z=ceil(player.z+0.3)-0.29;
+                }
+        }
+    }
+}
+void control() {
+    vec3 direct=player.direction;
+    direct.y=0;//只考虑水平面上的方向
+
+    //direct归一化
+    float len=Distance(direct[0],direct[2]);
+    if(len>0) {
+        direct[0]/=len;
+        direct[2]/=len;
+    }
+    if(player.space_pressing)
+        if(player.mode!=gamemode::visitor)player.position+=vec3(0,1,0)*SPEED;//向上移动
+    if(player.shift_pressing) {
+        if(player.mode!=gamemode::visitor)player.position+=vec3(0,-1,0)*SPEED;//向下移动
+        else if(stage.settings.sneak_to_floor){ //向下回到地面
+            player.vy=0;
+            float y=floor(player.y);
+            while(1) {
+                if(y<-Ydelta)break;
+                if(contact({player.x,y,player.z})) {
+                    y++;
+                    player.y=y;
+                    break;
+                }
+                y--;
+            }
+        }
+    }
+    vec3 delta;
+#if defined(_WIN32)
+#ifndef mobile_debug
+    player.advance=player.lateral=0;
+#endif
+    player.advance+=player.w_pressing-player.s_pressing;
+    player.lateral+=player.d_pressing-player.a_pressing;
+#endif
+    delta+=vec3(-direct[2],0,direct[0])*player.lateral*SPEED;//向右移动
+    delta+=vec3(direct[0],0,direct[2])*player.advance*SPEED;//向前移动
+
+    if(player.mode==gamemode::visitor){//子步移动，每步0.99个方块，防止穿墙
+        delta.y=player.vy/FPS.get();
+        player.vy-=32.0/FPS.get();
+        player.vy*=0.99;
+
+        size_t lo=3;//longest
+        for(size_t i=0;i<3;i++)//寻找最长分量
+            if(delta[i]!=0&&(lo==3||abs(delta[i])>abs(delta[lo])))lo=i;
+
+        if(lo!=3){//delta不全为0，即delta[lo]有效且不为0
+            vec3 step;
+            for(size_t i=0;i<3;i++)
+                step[i]=delta[i]/abs(delta[lo])*0.99;
+            size_t k=abs(delta[lo])/0.99;
+            for(size_t i=1;i<=k;i++)control(step);
+            control(delta-k*step);
+        }
+    }
+    else player.position+=delta;
+
+    //计时，每隔1秒player.save()一次：
+    static auto last_save=chrono::steady_clock::now();
+    if(chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now()-last_save).count()>=1) {
+        player.save();
+        last_save=chrono::steady_clock::now();
+    }
+
+    if(stage.world.navigating){
+        bool route_empty=0,reached=0;
+        {
+            shared_lock<shared_mutex> read(stage.world.protect_route);
+            route_empty=stage.world.route.empty();
+            reached=!route_empty&&ivec3(player.position)==ivec3(stage.world.route.back());
+        }
+        if(route_empty)stage.world.navigating=0;
+        else if(reached){
+            stage.world.navigating=0; stage.world.message.set("导航结束","提示",{Config::confirm});
+        }
+    }
+}
+float format_digit(int axis,const string& num){
+    if(num[0]=='~'){
+        if(num.size()>1){
+            if(auto val=s_f(num.substr(1)); val)return player.position[axis]+val.value();
+            else throw runtime_error("坐标参数错误");
+        }
+        else return player.position[axis];
+    }
+    else if(auto val=s_f(num); val)return val.value();
+    else throw runtime_error("坐标参数错误");
+}
+int command_compliter(const string& content){
+    static auto vec3_reader=[](istringstream& stream){
+        vec3 result;
+        for(int i=0; i<3; i++){
+            string pos; if(!(stream>>pos))throw runtime_error("缺少第"+i_s(i+1)+"个坐标参数");
+            result[i]=format_digit(i,pos);
+        }
+        return result;
+    };
+    istringstream stream(content);
+    string command; if(!(stream>>command))return false;
+    if(command[0]=='/'){
+        if(command=="/gamemode"||command=="/mode"){
+            string mode; if(!(stream>>mode))throw runtime_error("缺少模式参数");
+            size_t Mode;
+            if(mode=="visitor"||mode=="0"||mode=="adventure")Mode=0;
+            else if(mode=="creative"||mode=="1")Mode=1;
+            else if(mode=="spectator"||mode=="3")Mode=3;
+            else throw runtime_error("请输入正确的模式，可为visitor(0)、creative(1)或spectator(3)");
+            if(Mode==0){
+                sight_height=player.shift_pressing?1.27:1.62;
+                player.mode=gamemode::visitor;
+                return true;
+            }
+            sight_height=0.1;
+            if(Mode==1){ player.mode=gamemode::creative; }
+            else if(Mode==3){ player.mode=gamemode::spectator; }
+        }
+        else if(command=="/tp"){
+            player.position=move(vec3_reader(stream));
+        }
+        else if(command=="/kill"){
+            string target; if(!(stream>>target))player.position=world_spawn;
+            else if(contains(unordered_set{"@s","@a","@e","@p"},target))player.position=world_spawn;
+            else throw runtime_error("目标类型不存在");
+            stage.world.message.set("已返回出生点","提示",{Config::confirm});
+        }
+        else if(command=="/fill"){
+            static auto fill=[](ivec3 start,ivec3 end,Block block,bool force=false){
+                ivec2 last_={floor(start.x/16.0),floor(start.z/16.0)},this_;
+                unordered_set<ivec2>wait_recal;
+                for(int x=start.x; x<=end.x; x++)
+                    for(int z=start.z; z<=end.z; z++){
+                        this_={floor(x/16.0),floor(z/16.0)};
+                        if(this_!=last_){
+                            if(force){
+                                if(this_.x!=last_.x){
+                                    for(const ivec2& i:wait_recal)ChunksFaces.recal_chunk(i);
+                                    wait_recal.clear();
+                                }
+                                wait_recal.insert(last_);
+                            }
+                            else ChunksFaces.recal_chunk(last_);
+                            last_=this_;
+                        }
+                        for(int y=start.y; y<=end.y; y++)chunks.write(x,y,z,block,0);
+                    }
+                if(!wait_recal.empty())for(const ivec2& i:wait_recal)ChunksFaces.recal_chunk(i);
+                ChunksFaces.recal_chunk(this_);
+                chunks.save();
+                stage.world.message.set("填充完成","提示",{Config::confirm});
+            };
+            ivec3 start=vec3_reader(stream);
+            ivec3 end=vec3_reader(stream);
+            for(int i=0; i<3; i++)if(end[i]<start[i])swap(end[i],start[i]);
+            start.y=max(start.y,-Ydelta); end.y=min(end.y,max_Y);
+            Block block; string name; int sv;
+            if(!(stream>>name))block.first=BlockType::air;
+            else if(name=="air")block.first=BlockType::air;
+            else if(name=="cube")block.first=BlockType::cube;
+            else{
+                static unordered_map<string,BlockType>blocktypes;
+                static once_flag flag; static auto init=[](){
+                    for(BlockType i=BlockType(0); i<BlockType::COUNT; i++)
+                        blocktypes[to_str(i)]=i;
+                }; call_once(flag,init);
+                if(contains(blocktypes,convert_encoding(name,UTF_8,default_font)))block.first=blocktypes[convert_encoding(name,UTF_8,default_font)];
+                else throw runtime_error("不存在的方块类型");
+            }
+            if(!(stream>>sv))sv=0;
+            block.second=sv;
+            //接下来读入force参数
+            bool force=0; string force_str;
+            if(stream>>force_str){
+                if(force_str=="force")force=1;
+                else throw runtime_error("未知参数："+force_str);
+            }
+            if(force){
+                fill(start,end,block,force);
+                stage.world.message.set("已强制填充","提示",{Config::confirm});
+            }
+            else thread(fill,start,end,block,force).detach();
+        }
+        else if(command=="/renderdistance"||command=="/rd"){
+            int d=12; if(!(stream>>d))throw runtime_error("请输入正确的距离");
+            if(d<=0)throw runtime_error("距离过小，至少为1");
+            view_distance=d;
+            ChunksFaces.CacheFaces();
+        }
+        else if(command=="/effect"){
+            string cmd;if(!(stream>>cmd))throw runtime_error("缺少参数：give或clear");
+            string effect_;Effect effect;
+            if(cmd=="give"){
+                if(!(stream>>effect_))throw runtime_error("缺少效果参数");
+                if(effect_=="speed")effect=Effect::speed;
+                else if(effect_=="jump_boost")effect=Effect::jump_boost;
+                else throw out_of_range("暂不支持的效果");
+                //int duration; if(!(stream>>duration))throw runtime_error("缺少持续时间参数");
+                int amplifier; if(!(stream>>amplifier))amplifier=1;
+                if(amplifier>255)throw runtime_error("等级过高，最大为255");
+                player[effect]=amplifier;
+            }
+            else if(cmd=="clear"){
+                if(stream>>effect_){
+                    if(effect_=="speed")effect=Effect::speed;
+                    else if(effect_=="jump_boost")effect=Effect::jump_boost;
+                    else throw out_of_range("暂不支持的效果");
+                    player[effect]=0;
+                }
+                else{
+                    for(Effect effect=Effect(0);effect<Effect::COUNT;effect++)
+                        player[effect]=0;
+                }
+            }
+            else throw runtime_error("第二参数错误。只能为give或clear");
+        }
+        else throw runtime_error("不存在的指令");
+        return true;//是指令
+    }
+    else return false;//不是指令
+}
