@@ -81,7 +81,7 @@ int main() {
 					file>>s;//if(x==304&&y==5&&z==92)cout<<s<<endl;
 					if(s.find("_door")!=string::npos||s.find("_trapdoor")!=string::npos)chunks.write(x,y,z,{BlockType::air,0},0);//无视门与活板门，因为会阻挡导航路径
 					else if(s.find("planks")!=string::npos)chunks.write(x,y,z,{BlockType::planks,0},0);
-					else if(contains(block_transform_map,s))chunks.write(x,y,z,{block_transform_map[s],0},0);
+					else if(block_transform_map.contains(s))chunks.write(x,y,z,{block_transform_map[s],0},0);
 					else chunks.write(x,y,z,{BlockType::unknown,0},0);
 					//if(x==304&&y==5&&z==92)cout<<to_str(chunks(x,y,z).first)<<endl;
 				}

@@ -427,7 +427,7 @@ public:
             lock_guard<mutex> lock(ChunksFaces.changing);
 
             for(const auto& chunk_coord:ChunksFaces.calculated){
-                if(!(contains(visible,chunk_coord)?
+                if(!(visible.contains(chunk_coord)?
                     visible[chunk_coord]:IsChunkVisible(chunk_coord,frustumPlanes)
                     ))
                     continue;//区块完全在视锥体外
@@ -3064,7 +3064,7 @@ inline void Message_Box::set(string message,string title,const unordered_set<Con
 
 inline void Message_Box::draw(){
     if(!init)return;
-    if(contains(config,Config::consistent)){
+    if(config.contains(Config::consistent)){
         if(chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now()-last_time).count()>=consistent_time*1000){
             this->close();return;
         }
@@ -3076,19 +3076,19 @@ inline void Message_Box::draw(){
         last_window={window_width,window_height};
     }
     ::draw(Primitive::rounded_rectangle_2D,{0,0},{width,height},pad*2,{1,1,1,0.8},{0,0,0,1},2);
-    bool error=contains(config,Config::error);
+    bool error=config.contains(Config::error);
     ::draw(Primitive::text_2D,{-width/2+pad,height/2-pad-th/2},title,th,{error,0,0,1},1,title_CE);
     int this_height=height/2-pad*3-th*1.5;
     for(auto i:messages){//分行绘制消息内容
         ::draw(Primitive::text_2D,{0,this_height},i,th,{0,0,0,1},0,UTF_8);
         this_height-=pad*0.5+th;
     }
-    if(contains(config,Config::confirm)||contains(config,Config::ask)){
+    if(config.contains(Config::confirm)||config.contains(Config::ask)){
         ivec2 pos={width/4,-height/2+pad*2+th/2};
         ::draw(Primitive::rounded_rectangle_2D,pos,{width/2-pad*2,th+pad*2},pad,{1,1,1,0.8},{0,0,0,1},2);
         ::draw(Primitive::text_2D,pos,"确认",th,{0,0,0,1},0,message_CE);
     }
-    if(contains(config,Config::ask)){
+    if(config.contains(Config::ask)){
         ivec2 pos={-width/4,-height/2+pad*2+th/2};
         ::draw(Primitive::rounded_rectangle_2D,pos,{width/2-pad*2,th+pad*2},pad,{1,1,1,0.8},{0,0,0,1},2);
         ::draw(Primitive::text_2D,pos,"取消",th,{0,0,0,1},0,message_CE);
@@ -3131,7 +3131,7 @@ void mouse_control(){
 #if defined(mobile_debug)||defined(__ANDROID__)
             if(slip_UI.in(i.second.last_pos))continue;
 #endif
-            if(!contains(moving,i.first)){//按下的第一帧
+            if(!moving.contains(i.first)){//按下的第一帧
                 moving[i.first]=i.second.this_pos;
             }
             else{

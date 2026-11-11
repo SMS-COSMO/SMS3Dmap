@@ -3,6 +3,7 @@
 #include"MVP.h"
 #include"upgraded_list.h"
 #include"bimap.hpp"
+#include"json.hpp"
 #include<array>
 #include<cfloat>
 #include<charconv>
@@ -57,6 +58,7 @@ jobject g_activity=nullptr;
 
 using namespace std;
 using namespace chrono;
+using json=nlohmann::json;
 namespace fs=filesystem;
 
 enum class Facing:uint8_t {
@@ -292,17 +294,6 @@ struct player_data {
     unordered_map<int,Mouse_State>ms;
 
     unordered_map<Effect,uint8_t>effects;
-    void save()const{
-#ifdef __ANDROID__
-        if(g_epath.empty())return;
-#endif
-        ofstream fout(ePath("player_data.txt"));
-        if(!fout)return;
-        fout<<GameVersion<<endl;
-        fout<<x<<" "<<y<<" "<<z<<"\n";
-        fout<<direction.x<<" "<<direction.y<<" "<<direction.z<<"\n";
-        fout<<int(mode)<<' '<<first_run;
-    }
     player_data(vec3 pos,gamemode mode=gamemode::visitor):
         position(pos),direction(0,0,-1),mode(mode) {
         ms[0]={}; ms[1]={};
@@ -312,19 +303,68 @@ struct player_data {
     uint8_t& operator[](Effect effect){
         return effects[effect];
     }
-    void init(){
-        ifstream fin(ePath("player_data.txt"));
-        if(fin){
-			string current_version;fin>>current_version;
-            fin>>x>>y>>z;
-            fin>>direction.x>>direction.y>>direction.z;
-            int md; fin>>md; mode=gamemode(md);
-            fin>>first_run;
-        }
-        if(mode==gamemode::visitor)sight_height=1.62;
-        else sight_height=0.1;
-    }
+    void init();
 }; inline player_data player(world_spawn,gamemode::visitor);
+class User_Data {
+private:
+    static gamemode to_gamemode(int v) {
+        switch(v) {
+        case 1: return gamemode::creative;
+        case 2: return gamemode::spectator;
+        default: return gamemode::visitor;
+        }
+    }
+public:
+    vec3& position;
+    vec3& direction;
+    gamemode& mode;
+
+    User_Data(): position(player.position),direction(player.direction),mode(player.mode){}
+
+    void save() const {
+#ifdef __ANDROID__
+        if(g_epath.empty()) return;
+#endif
+        json j;
+        j["version"]=GameVersion;
+        j["position"]=json::array({position.x,position.y,position.z});
+        j["direction"]=json::array({direction.x,direction.y,direction.z});
+        j["mode"]=int(mode);
+        j["first_run"]=first_run;
+
+        ofstream fout(ePath("player_data.json"));
+        if(!fout) return;
+        fout<<j.dump(4);
+    }
+
+    bool load() {
+        ifstream fin(ePath("player_data.json"));
+        if(!fin) return false;
+        json j=json::parse(fin,nullptr,false);
+        if(j.is_discarded()||!j.is_object()) return false;
+
+        auto read_vec3=[](const json& arr,float& x,float& y,float& z) {
+            if(arr.is_array()&&arr.size()==3) {
+                x=arr[0].get<float>();
+                y=arr[1].get<float>();
+                z=arr[2].get<float>();
+            }
+        };
+        if(j.contains("position"))  read_vec3(j["position"],position.x,position.y,position.z);
+        if(j.contains("direction")) read_vec3(j["direction"],direction.x,direction.y,direction.z);
+
+        mode=to_gamemode(j.value("mode",int(mode)));
+        first_run=j.value("first_run",first_run);
+        return true;
+    }
+};
+inline User_Data user_data;
+
+inline void player_data::init() {
+    user_data.load();   // 文件不存在或损坏时保持默认值
+    if(mode==gamemode::visitor) sight_height=1.62;
+    else sight_height=0.1;
+}
 bool in_rect(ivec2 dot,ivec2 pos,int width,int height){
     return pos.x-width/2<=dot.x&&dot.x<=pos.x+width/2
         &&pos.y-height/2<=dot.y&&dot.y<=pos.y+height/2;
@@ -332,19 +372,6 @@ bool in_rect(ivec2 dot,ivec2 pos,int width,int height){
 bool in_rounded_rectangle(ivec2  dot,ivec2 pos,int width,int height,int r){
     //if(r==0)
     return in_rect(dot,pos,width,height);
-}
-template <typename C,typename T>//定义一个 concept：容器 C 是否有针对类型 T 的 find 成员函数
-concept HasMemberFind=requires(const C&c,const T&v) {
-    { c.find(v) }->same_as<typename C::const_iterator>;
-};
-template <typename Container,typename T>//容器c中是否包含值val
-bool contains(const Container& c,const T& val) {
-    if constexpr(HasMemberFind<Container,T>) {
-        return c.find(val)!=c.end();    // 分支1：使用成员 find (set, map, unordered_set 等)
-    }
-    else {
-        return find(begin(c),end(c),val)!=end(c);    // 分支2：使用 std::find (vector, list, array 等)
-    }
 }
 //判断a是否在[left,right]区间内
 template<typename T>
@@ -596,11 +623,11 @@ public:
     void draw();
     Message_Box(){}
     bool interact(ivec2 pos=player.ms[0].this_pos){
-        if(contains(config,Config::confirm)||contains(config,Config::ask)){
+        if(config.contains(Config::confirm)||config.contains(Config::ask)){
             bool click_confirm=in_rounded_rectangle(pos,{width/4,-height/2+pad*2+th/2},width/2-pad,th+pad*2,pad);
             if(click_confirm){ init=0;choose=true;return 1; }
         }
-        if(contains(config,Config::ask)){
+        if(config.contains(Config::ask)){
             bool click_cancel=in_rounded_rectangle(pos,{-width/4,-height/2+pad*2+th/2},width/2-pad,th+pad*2,pad);
             if(click_cancel){ init=0;choose=false;return 1; }
         }
@@ -614,7 +641,7 @@ public:
         last_time=chrono::steady_clock::now();
         consistent_time=time;
     }
-    bool wait()const{ return init&&(contains(config,Config::confirm)||contains(config,Config::ask)); }
+    bool wait()const{ return init&&(config.contains(Config::confirm)||config.contains(Config::ask)); }
     inline void close(){ init=0; }
 };
 class Selection_Box{
@@ -1329,7 +1356,7 @@ private:
     }
     void cache_chunk(ivec2 name) { //其他成员函数在调用此函数时，必须先 lock_guard<shared_mutex>write(protect_chunk);
         static bool first_cathe=1;
-        if(contains(chunk,name)&&!first_cathe)return;
+        if(chunk.contains(name)&&!first_cathe)return;
         first_cathe=0;
         auto save_chunk_to_chunks=[&](ivec2 name,Chunk& chunk){
             lock_guard<shared_mutex>write_to_chunks(protect_chunks);
@@ -1338,7 +1365,7 @@ private:
             chunks_order.push_back(name);//更新使用活跃顺序
             if(chunks.size()>=max_chunks_size) {//反向LRU淘汰
                 ivec2 save_name=chunks_order.front();
-                if(contains(unsaved,save_name)) {
+                if(unsaved.contains(save_name)) {
                     lock_guard<shared_mutex>write_to_disk(protect_disk);
                     save_chunk(save_name,move(decompress_chunk(chunks[save_name])));//将最久未使用的区块保存到硬盘
                     unsaved.erase(save_name);
@@ -1347,7 +1374,7 @@ private:
                 chunks_order.erase(save_name);
             }
         };
-        if(contains(chunks,name)) {
+        if(chunks.contains(name)) {
             shared_lock<shared_mutex>read(protect_chunks);
             chunk[name]=move(decompress_chunk(chunks[name]));//解压区块并访问数据
         }
@@ -1417,10 +1444,10 @@ private:
             }
         }
         chunk_order.push_back(name);
-        if(!contains(open_air,name))recal_open_air(name);
+        if(!open_air.contains(name))recal_open_air(name);
         if(chunk.size()>=max_chunk_size) {//chunk超限时删去最旧元素
             ivec2 save_name=chunk_order.front();
-            if(contains(changed,save_name)||!contains(chunks,name))save_chunk_to_chunks(save_name,chunk[save_name]);
+            if(changed.contains(save_name)||!chunks.contains(name))save_chunk_to_chunks(save_name,chunk[save_name]);
             chunk.erase(save_name); changed.erase(save_name); chunk_order.erase(save_name);
         }
     }
@@ -1476,7 +1503,7 @@ public:
                 if(unsaved.empty())continue;//避免*unsaved.begin()内存越界
                 ivec2  name=*unsaved.begin();
                 unsaved.erase(name);
-                if(contains(changed,name)){//chunk有更新，chunks部分作废
+                if(changed.contains(name)){//chunk有更新，chunks部分作废
                     chunks.erase(name); chunks_order.erase(name);
                 }
                 else{
@@ -1505,7 +1532,7 @@ public:
         lock(write_disk,write_chunk,write_chunks);
         while(!unsaved.empty()) {
             ivec2 name=*unsaved.begin();
-            if(contains(changed,name)){//chunk有更新，chunks部分作废
+            if(changed.contains(name)){//chunk有更新，chunks部分作废
                 chunks.erase(name); chunks_order.erase(name);
             }
             else save_chunk(name,move(decompress_chunk(chunks[name])));
@@ -1521,8 +1548,8 @@ public:
         //LOGI("debug_sign operator() call");
         if(y<-Ydelta||y>max_Y)return make_pair(BlockType::air,0);
         ivec2 name={floor(x/16.0),floor(z/16.0)};
-        shared_lock<shared_mutex>read(protect_chunk);//保护判断contains(chunk,name)
-        if(!contains(chunk,name)) {
+        shared_lock<shared_mutex>read(protect_chunk);//保护判断chunk.contains(name)
+        if(!chunk.contains(name)) {
             read.unlock();
             lock_guard<shared_mutex>write(protect_chunk);
             cache_chunk(x,z);
@@ -1537,8 +1564,8 @@ public:
         return this->operator()(int(floor(pos.x)),int(floor(pos.y)),int(floor(pos.z)));
     }
     Chunk operator[](ivec2 name) { //只用于读取，建议使用move()语义
-        shared_lock<shared_mutex>read(protect_chunk);//保护判断contains(chunk,name)
-        if(!contains(chunk,name)) {
+        shared_lock<shared_mutex>read(protect_chunk);//保护判断chunk.contains(name)
+        if(!chunk.contains(name)) {
             read.unlock();
             lock_guard<shared_mutex>write(protect_chunk);
             cache_chunk(name);
@@ -1549,8 +1576,8 @@ public:
     bool is_open_air(int x,int y,int z){//返回该方块及以上是否全为空（露天）
         ivec2 name={floor(x/16.0),floor(z/16.0)};
         optional<uint8_t>* op=nullptr;
-        shared_lock<shared_mutex>read(protect_chunk);//保护判断contains(chunk,name)
-        if(!contains(open_air,name)) {
+        shared_lock<shared_mutex>read(protect_chunk);//保护判断open_air.contains(name)
+        if(!open_air.contains(name)) {
             read.unlock();
             lock_guard<shared_mutex>write(protect_chunk);
             cache_chunk(name);
@@ -1606,7 +1633,7 @@ public:
                         order[ivec2((pos.x+dx)/16.0,(pos.z+dz)/16.0)].emplace_back(dx,dz);
             for(auto& [chunk_name,dpositions]:order){
                 shared_lock<shared_mutex>read(protect_chunk);
-                if(!contains(open_air,chunk_name)) {
+                if(!open_air.contains(chunk_name)) {
                     read.unlock();
                     lock_guard<shared_mutex>write(protect_chunk);
                     cache_chunk(chunk_name);
@@ -1840,29 +1867,29 @@ private:
                 for(int y=0; y<128; y++)
                     for(int z=0; z<16; z++){
                         if(ck[x][y][z].first==BlockType::air)continue;
-                        if(contains(instance_block,ck[x][y][z].first)) {
+                        if(instance_block.contains(ck[x][y][z].first)) {
                             if(facing==Facing::Down)
                                 result[2].push_back({int16_t(chunk.x*16+x),int16_t(y-Ydelta),int16_t(chunk.z*16+z),0,0,ck[x][y][z].first,ck[x][y][z].second,facing});
                             continue;
                         }
                         switch(facing) {
                         case Facing::Down:
-                            if(y>0)if(!contains(clear_block,ck[x][y-1][z].first))continue;
+                            if(y>0)if(!clear_block.contains(ck[x][y-1][z].first))continue;
                             break;
                         case Facing::Up:
-                            if(y<127)if(!contains(clear_block,ck[x][y+1][z].first))continue;
+                            if(y<127)if(!clear_block.contains(ck[x][y+1][z].first))continue;
                             break;
                         case Facing::North:
-                            if(z>0)if(!contains(clear_block,ck[x][y][z-1].first))continue;
+                            if(z>0)if(!clear_block.contains(ck[x][y][z-1].first))continue;
                             break;
                         case Facing::South:
-                            if(z<15)if(!contains(clear_block,ck[x][y][z+1].first))continue;
+                            if(z<15)if(!clear_block.contains(ck[x][y][z+1].first))continue;
                             break;
                         case Facing::West:
-                            if(x>0)if(!contains(clear_block,ck[x-1][y][z].first))continue;
+                            if(x>0)if(!clear_block.contains(ck[x-1][y][z].first))continue;
                             break;
                         case Facing::East:
-                            if(x<15)if(!contains(clear_block,ck[x+1][y][z].first))continue;
+                            if(x<15)if(!clear_block.contains(ck[x+1][y][z].first))continue;
                             break;
                         }
                         faces[x][y][z]=chunks[chunk][x][y][z];//未被遮挡
@@ -1904,7 +1931,7 @@ private:
                             last_player_chunk.first+dx,
                             last_player_chunk.second+dz);
                         unnamed.erase(calculating_chunk);
-                        if(!contains(calculated,calculating_chunk)) {
+                        if(!calculated.contains(calculating_chunk)) {
                             calculating=1;
                             merge_faces(calculating_chunk);
                             //cached=0;//触发提前退出，回到while开头重新扫描
@@ -2093,21 +2120,21 @@ public:
             case Facing::Down:
             case Facing::Up: {
                 Block this_block=ck[x&15][y+Ydelta][z&15];
-                if(contains(instance_block,this_block.first)) {
+                if(instance_block.contains(this_block.first)) {
                     if(facing==Facing::Down)//添加该实例方块
                         result[2].push_back({int16_t(x),int16_t(y),int16_t(z),0,0,this_block.first,this_block.second,facing});
                     resource[int(facing)][0][x&15][z&15]={BlockType::air,0};
                 }
                 else resource[int(facing)][0][x&15][z&15]=this_block;
                 int k=facing==Facing::Up?-1:1;
-                bool this_is_clear=contains(clear_block,this_block.first);//近小接触面是否为透明方块
+                bool this_is_clear=clear_block.contains(this_block.first);//近小接触面是否为透明方块
                 if(0<=y+Ydelta-k&&y+Ydelta-k<128)
-                    if(!contains(clear_block,ck[x&15][y+Ydelta-k][z&15].first))
+                    if(!clear_block.contains(ck[x&15][y+Ydelta-k][z&15].first))
                         resource[int(facing)][0][x&15][z&15]={BlockType::air,0}; //删去被遮挡的近小接触面
                 if(!this_is_clear)
                     resource[int(facing)][1][x&15][z&15]={BlockType::air,0}; //删去被遮挡的远小接触面
                 else if(0<=y+Ydelta+k&&y+Ydelta+k<128)
-                    if(!contains(instance_block,ck[x&15][y+Ydelta+k][z&15].first))
+                    if(!instance_block.contains(ck[x&15][y+Ydelta+k][z&15].first))
                         resource[int(facing)][1][x&15][z&15]=ck[x&15][y+Ydelta+k][z&15];//添加未被遮挡的远小接触面
                 merge(chunk,resource[int(facing)][0],facing,y,result);
                 merge(chunk,resource[int(facing)][1],facing,y+k,result);
@@ -2116,17 +2143,17 @@ public:
             case Facing::North:
             case Facing::South: {
                 Block this_block=ck[x&15][y+Ydelta][z&15];
-                if(contains(instance_block,this_block.first))resource[int(facing)][0][x&15][y+Ydelta]={BlockType::air,0};
+                if(instance_block.contains(this_block.first))resource[int(facing)][0][x&15][y+Ydelta]={BlockType::air,0};
                 else resource[int(facing)][0][x&15][y+Ydelta]=this_block;
                 int k=facing==Facing::South?-1:1;
-                bool this_is_clear=contains(clear_block,this_block.first);//近小接触面是否为透明方块
+                bool this_is_clear=clear_block.contains(this_block.first);//近小接触面是否为透明方块
                 if(floor((z-k)/16.0)==chunk.second)
-                    if(!contains(clear_block,ck[x&15][y+Ydelta][(z-k)&15].first))
+                    if(!clear_block.contains(ck[x&15][y+Ydelta][(z-k)&15].first))
                         resource[int(facing)][0][x&15][y+Ydelta]={BlockType::air,0}; //删去被遮挡的近小接触面
                 if(!this_is_clear)
                     resource[int(facing)][1][x&15][y+Ydelta]={BlockType::air,0}; //删去被遮挡的远小接触面
                 else if(floor((z+k)/16.0)==chunk.second)
-                    if(!contains(instance_block,ck[x&15][y+Ydelta][(z+k)&15].first))
+                    if(!instance_block.contains(ck[x&15][y+Ydelta][(z+k)&15].first))
                         resource[int(facing)][1][x&15][y+Ydelta]=ck[x&15][y+Ydelta][(z+k)&15];//添加未被遮挡的远小接触面
                 merge(chunk,resource[int(facing)][0],facing,z,result);
                 merge(chunk,resource[int(facing)][1],facing,z+k,result);
@@ -2135,17 +2162,17 @@ public:
             case Facing::West:
             case Facing::East: {
                 Block this_block=ck[x&15][y+Ydelta][z&15];
-                if(contains(instance_block,this_block.first))resource[int(facing)][0][y+Ydelta][z&15]={BlockType::air,0};
+                if(instance_block.contains(this_block.first))resource[int(facing)][0][y+Ydelta][z&15]={BlockType::air,0};
                 else resource[int(facing)][0][y+Ydelta][z&15]=this_block;
                 int k=facing==Facing::East?-1:1;
-                bool this_is_clear=contains(clear_block,this_block.first);//近小接触面是否为透明方块
+                bool this_is_clear=clear_block.contains(this_block.first);//近小接触面是否为透明方块
                 if(floor((x-k)/16.0)==chunk.first)
-                    if(!contains(clear_block,ck[(x-k)&15][y+Ydelta][z&15].first))
+                    if(!clear_block.contains(ck[(x-k)&15][y+Ydelta][z&15].first))
                         resource[int(facing)][0][y+Ydelta][z&15]={BlockType::air,0}; //删去被遮挡的近小接触面
                 if(!this_is_clear)
                     resource[int(facing)][1][y+Ydelta][z&15]={BlockType::air,0}; //删去被遮挡的远小接触面
                 else if(floor((x+k)/16.0)==chunk.first)
-                    if(!contains(instance_block,ck[(x+k)&15][y+Ydelta][z&15].first))
+                    if(!instance_block.contains(ck[(x+k)&15][y+Ydelta][z&15].first))
                         resource[int(facing)][1][y+Ydelta][z&15]=ck[(x+k)&15][y+Ydelta][z&15];//添加未被遮挡的远小接触面
                 merge(chunk,resource[int(facing)][0],facing,x,result);
                 merge(chunk,resource[int(facing)][1],facing,x+k,result);
@@ -2194,7 +2221,7 @@ inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
         else op=max<uint8_t>(op.value_or(0),y+Ydelta);
 
         lock_guard<shared_mutex>write_to_chunks(protect_chunks);
-        if(contains(chunks,name)){
+        if(chunks.contains(name)){
             chunks.erase(name); unsaved.erase(name); chunks_order.erase(name);
         }
     }
@@ -2399,10 +2426,10 @@ void control() {
     }
     else player.position+=delta;
 
-    //计时，每隔1秒player.save()一次：
+    //计时，每隔1秒save一次：
     static auto last_save=chrono::steady_clock::now();
     if(chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now()-last_save).count()>=1) {
-        player.save();
+        user_data.save();
         last_save=chrono::steady_clock::now();
     }
 
@@ -2463,7 +2490,7 @@ int command_compliter(const string& content){
         }
         else if(command=="/kill"){
             string target; if(!(stream>>target))player.position=world_spawn;
-            else if(contains(unordered_set{"@s","@a","@e","@p"},target))player.position=world_spawn;
+            else if(unordered_set<string>{"@s","@a","@e","@p"}.contains(target))player.position=world_spawn;
             else throw runtime_error("目标类型不存在");
             stage.world.message.set("已返回出生点","提示",{Config::confirm});
         }
@@ -2506,7 +2533,7 @@ int command_compliter(const string& content){
                     for(BlockType i=BlockType(0); i<BlockType::COUNT; i++)
                         blocktypes[to_str(i)]=i;
                 }; call_once(flag,init);
-                if(contains(blocktypes,convert_encoding(name,UTF_8,default_font)))block.first=blocktypes[convert_encoding(name,UTF_8,default_font)];
+                if(blocktypes.contains(convert_encoding(name,UTF_8,default_font)))block.first=blocktypes[convert_encoding(name,UTF_8,default_font)];
                 else throw runtime_error("不存在的方块类型");
             }
             if(!(stream>>sv))sv=0;

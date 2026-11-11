@@ -9,6 +9,7 @@
 #include<algorithm>
 #include<tuple>
 #include<utility>
+#include<compare>
 
 using namespace std;
 
@@ -166,33 +167,20 @@ Vec<T,N> operator/=(Vec<T,N>& v,U s){
     return v;
 }
 
-// 比较
+// 比较：== 手写（union 无法 default，且需与 <=> 语义一致）；其余由 <=> / == 自动合成
 template<typename T,int N>
-bool operator==(const Vec<T,N>& a,const Vec<T,N>& b){
-    for(int i=0; i<N; ++i) if(a.data[i]!=b.data[i]) return false;
-    return true;
+bool operator==(const Vec<T,N>& a,const Vec<T,N>& b){ for(int i=0;i<N;++i)if(a.data[i]!=b.data[i])return false;return true; }
+
+// 逐分量偏序：全≤且有< → less；全≥且有> → greater；全等 → equivalent；否则 unordered
+template<typename T,int N>
+std::partial_ordering operator<=>(const Vec<T,N>& a,const Vec<T,N>& b){
+    bool lt=false,gt=false;
+    for(int i=0;i<N;++i){ auto c=a.data[i]<=>b.data[i];if(c<0)lt=true;else if(c>0)gt=true; }
+    if(lt&&gt)return std::partial_ordering::unordered;
+    if(lt)return std::partial_ordering::less;
+    if(gt)return std::partial_ordering::greater;
+    return std::partial_ordering::equivalent;
 }
-
-template<typename T,int N>
-bool operator!=(const Vec<T,N>& a,const Vec<T,N>& b){ return !(a==b); }
-
-// 按元素比较
-template<typename T,int N>
-bool operator<=(const Vec<T,N>& a,const Vec<T,N>& b){
-    for(int i=0; i<N; ++i)if(a.data[i]>b.data[i])return false;
-    return true;
-}
-template<typename T,int N>
-bool operator>=(const Vec<T,N>& a,const Vec<T,N>& b){
-    for(int i=0; i<N; ++i)if(a.data[i]<b.data[i])return false;
-    return true;
-}
-
-template<typename T,int N>
-bool operator<(const Vec<T,N>& a,const Vec<T,N>& b){ return !(a>=b); }
-
-template<typename T,int N>
-bool operator>(const Vec<T,N>& a,const Vec<T,N>& b){ return !(a<=b); }
 
 template<typename T,int N>
 T dot(const Vec<T,N>& a,const Vec<T,N>& b){

@@ -453,7 +453,7 @@ static void handleGameMotion(android_app* app,GameActivityMotionEvent* motion) {
     case AMOTION_EVENT_ACTION_MOVE: {//手指滑动
         for(int i=0; i<motion->pointerCount; ++i) {
             auto [id,pos]=get_pos(i);
-            if(contains(player.ms,id))player.ms[id].this_pos=pos;
+            if(player.ms.contains(id))player.ms[id].this_pos=pos;
         }
         return;
     }
@@ -461,7 +461,7 @@ static void handleGameMotion(android_app* app,GameActivityMotionEvent* motion) {
     case AMOTION_EVENT_ACTION_POINTER_UP:{//手指抬起
         GameActivityPointerAxes* pointer=&motion->pointers[pointerIndex];
         int id=pointer->id;
-        if(!contains(player.ms,id))return;
+        if(!player.ms.contains(id))return;
         // ----- 交互逻辑（与 Windows 端保持一致）-----
         auto end=chrono::steady_clock::now();
         auto duration=(chrono::duration<double>(end-player.ms[id].downTime)).count();
