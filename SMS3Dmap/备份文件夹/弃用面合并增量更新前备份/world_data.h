@@ -3,6 +3,7 @@
 #include"MVP.h"
 #include"upgraded_list.h"
 #include"bimap.hpp"
+#include"json.hpp"
 #include<array>
 #include<cfloat>
 #include<charconv>
@@ -57,6 +58,7 @@ jobject g_activity=nullptr;
 
 using namespace std;
 using namespace chrono;
+using json=nlohmann::json;
 namespace fs=filesystem;
 
 enum class Facing:uint8_t {
@@ -115,14 +117,6 @@ enum class BlockType:uint16_t { //<方块类型>
     oak_leaves,
     planks,
     cyan_stained_glass,
-    mya,
-    myb,
-    my_block3,
-    my_block4,
-    ma,
-    my_block5,
-    0,
-    2,
     COUNT//方块总数（必须放在最后）
 };
 
@@ -174,14 +168,6 @@ inline bimap<BlockType,string> block_map={
     {BlockType::oak_leaves,"橡木树叶"},
     {BlockType::planks,"木板"},
     {BlockType::cyan_stained_glass,"青色染色玻璃"},
-    {BlockType::mya,"方块"},
-    {BlockType::myb,"方块2"},
-    {BlockType::my_block3,"方块3"},
-    {BlockType::my_block4,"方块4"},
-    {BlockType::ma,"啊"},
-    {BlockType::my_block5,"方块5"},
-    {BlockType::0,"0"},
-    {BlockType::2,"1"},
 };
 string to_str(BlockType type) {
     if(block_map.contains(type))return block_map[type];
@@ -200,7 +186,7 @@ BlockType& operator++(BlockType& a,int) {
 #endif
 unordered_set<BlockType>clear_block={BlockType::air,BlockType::glass,BlockType::black_glass_pane,BlockType::stairs,BlockType::water,BlockType::smooth_stone_slab,
     BlockType::acacia_leaves,BlockType::jungle_leaves,BlockType::spruce_leaves,BlockType::oak_leaves
-    ,BlockType::mya ,BlockType::my_block3,BlockType::my_block4,BlockType::ma,BlockType::my_block5 performance_wait_manager}; //透明方块
+    performance_wait_manager}; //透明方块
 unordered_set<BlockType>instance_block={BlockType::stairs,BlockType::smooth_stone_slab performance_wait_manager}; //不规则方块（如楼梯）
 enum class gamemode {
     visitor,
@@ -233,6 +219,7 @@ inline float speed=6.0;
 inline float sight_height=1.62;//视点高度
 inline float player_height=1.8;//玩家高度
 inline vec3 world_spawn={289,-53,268};//世界出生点
+inline const string GameVersion="0.3.5.2";
 #define SPEED min<float>(speed/FPS.get()*(1+player[Effect::speed]*0.2/*每级速度效果提供20%速度加成*/),100)
 fs::path Path(string p){ return fs::path(g_path)/fs::path(p); }
 fs::path ePath(string p){ return fs::path(g_epath)/fs::path(p); }
@@ -307,16 +294,6 @@ struct player_data {
     unordered_map<int,Mouse_State>ms;
 
     unordered_map<Effect,uint8_t>effects;
-    void save()const{
-#ifdef __ANDROID__
-        if(g_epath.empty())return;
-#endif
-        ofstream fout(ePath("player_data.txt"));
-        if(!fout)return;
-        fout<<x<<" "<<y<<" "<<z<<"\n";
-        fout<<direction.x<<" "<<direction.y<<" "<<direction.z<<"\n";
-        fout<<int(mode)<<' '<<first_run;
-    }
     player_data(vec3 pos,gamemode mode=gamemode::visitor):
         position(pos),direction(0,0,-1),mode(mode) {
         ms[0]={}; ms[1]={};
@@ -326,18 +303,68 @@ struct player_data {
     uint8_t& operator[](Effect effect){
         return effects[effect];
     }
-    void init(){
-        ifstream fin(ePath("player_data.txt"));
-        if(fin){
-            fin>>x>>y>>z;
-            fin>>direction.x>>direction.y>>direction.z;
-            int md; fin>>md; mode=gamemode(md);
-            fin>>first_run;
-        }
-        if(mode==gamemode::visitor)sight_height=1.62;
-        else sight_height=0.1;
-    }
+    void init();
 }; inline player_data player(world_spawn,gamemode::visitor);
+class User_Data {
+private:
+    static gamemode to_gamemode(int v) {
+        switch(v) {
+        case 1: return gamemode::creative;
+        case 2: return gamemode::spectator;
+        default: return gamemode::visitor;
+        }
+    }
+public:
+    vec3& position;
+    vec3& direction;
+    gamemode& mode;
+
+    User_Data(): position(player.position),direction(player.direction),mode(player.mode){}
+
+    void save() const {
+#ifdef __ANDROID__
+        if(g_epath.empty()) return;
+#endif
+        json j;
+        j["version"]=GameVersion;
+        j["position"]=json::array({position.x,position.y,position.z});
+        j["direction"]=json::array({direction.x,direction.y,direction.z});
+        j["mode"]=int(mode);
+        j["first_run"]=first_run;
+
+        ofstream fout(ePath("player_data.json"));
+        if(!fout) return;
+        fout<<j.dump(4);
+    }
+
+    bool load() {
+        ifstream fin(ePath("player_data.json"));
+        if(!fin) return false;
+        json j=json::parse(fin,nullptr,false);
+        if(j.is_discarded()||!j.is_object()) return false;
+
+        auto read_vec3=[](const json& arr,float& x,float& y,float& z) {
+            if(arr.is_array()&&arr.size()==3) {
+                x=arr[0].get<float>();
+                y=arr[1].get<float>();
+                z=arr[2].get<float>();
+            }
+        };
+        if(j.contains("position"))  read_vec3(j["position"],position.x,position.y,position.z);
+        if(j.contains("direction")) read_vec3(j["direction"],direction.x,direction.y,direction.z);
+
+        mode=to_gamemode(j.value("mode",int(mode)));
+        first_run=j.value("first_run",first_run);
+        return true;
+    }
+};
+inline User_Data user_data;
+
+inline void player_data::init() {
+    user_data.load();   // 文件不存在或损坏时保持默认值
+    if(mode==gamemode::visitor) sight_height=1.62;
+    else sight_height=0.1;
+}
 bool in_rect(ivec2 dot,ivec2 pos,int width,int height){
     return pos.x-width/2<=dot.x&&dot.x<=pos.x+width/2
         &&pos.y-height/2<=dot.y&&dot.y<=pos.y+height/2;
@@ -736,8 +763,9 @@ struct Location{
         struct{ int x,y,z; };
     };
     string id=convert_encoding<string,string>("无编号",default_font,UTF_8);//点位编号
-    string name=convert_encoding<string,string>("新建点位",default_font,UTF_8);//点位名称
-    Location(){}
+    string name=convert_encoding<string,string>("无名称",default_font,UTF_8);//点位名称
+    Location()=default;
+	Location(string id,string name,Encoding encoding=default_font,ivec3 pos=player.position):pos(pos),id(move(convert_encoding(id,encoding,UTF_8))),name(move(convert_encoding(name,encoding,UTF_8))){}
 };
 bool operator==(const Location& a,const Location& b) {
     return a.pos==b.pos&&a.id==b.id&&a.name==b.name;
@@ -755,6 +783,52 @@ namespace std {
         }
     };
 } // namespace std
+
+// 从输入流中逐行读取点位。
+// 每行格式：x y z [id] [name]
+// 前三个参数必须是整数坐标，否则跳过该行；id 和 name 可省略，省略时保留 Location 的默认值。
+// 该函数不进行编码转换，调用方应保证流内容为 UTF-8。
+inline vector<Location> read_locations_from_stream(istream& in) {
+    vector<Location> result;
+    string line;
+    bool first_line=true;
+
+    while(getline(in,line)) {
+        // 去掉 Windows 换行残留的 '\r'
+        if(!line.empty()&&line.back()=='\r')
+            line.pop_back();
+
+        // 去除 UTF-8 BOM（仅流/文件开头可能出现）
+        if(first_line) {
+            first_line=false;
+            if(line.size()>=3&&
+                static_cast<uint8_t>(line[0])==0xEF&&
+                static_cast<uint8_t>(line[1])==0xBB&&
+                static_cast<uint8_t>(line[2])==0xBF) {
+                line.erase(0,3);
+            }
+        }
+
+        istringstream line_stream(line);
+        int x,y,z;
+        if(!(line_stream>>x>>y>>z))
+            continue; // 前三个参数不是有效坐标，跳过该行
+
+        Location loc;
+        loc.x=x;
+        loc.y=y;
+        loc.z=z;
+
+        string id,name;
+        if(line_stream>>id)
+            loc.id=std::move(id);
+        if(line_stream>>name)
+            loc.name=std::move(name);
+
+        result.push_back(std::move(loc));
+    }
+    return result;
+}
 
 class locations_struct{//点位管理
 private:
@@ -857,12 +931,7 @@ public:
             else ofstream(ePath("location.txt")).close();//创立空文件
         }
         else{
-            Location location;
-            while(fin>>location.x>>location.y>>location.z
-                >>location.id>>location.name){
-                //location.y-=43;
-                src.push_back(location);
-            }
+            src=read_locations_from_stream(fin);
             clear_search();//save();
         }
         inited=true;
@@ -1790,6 +1859,8 @@ private:
         }
     }
     void merge_faces(ivec2 chunk) { //面合并算法
+        //添加测试计时
+		auto start=chrono::high_resolution_clock::now();
         array<vector<GPUFace>,3>result;
         auto ck=move(chunks[chunk]);
         for(Facing facing=Facing(0); facing<Facing::COUNT; facing++) {
@@ -1823,13 +1894,16 @@ private:
                             if(x<15)if(!clear_block.contains(ck[x+1][y][z].first))continue;
                             break;
                         }
-                        faces[x][y][z]=chunks[chunk][x][y][z];//未被遮挡
+                        faces[x][y][z]=ck[x][y][z];//未被遮挡
                     }
             Merge(chunk,faces,facing,result);
         }
         lock_guard<mutex>lock(changing);
         faces[chunk].swap(result);
         calculated.insert(chunk);
+		auto end=chrono::high_resolution_clock::now();
+		auto duration=chrono::duration_cast<chrono::milliseconds>(end-start).count();
+        cout<<duration<<endl;
     }
     bool unchanged(bool set=false){
         player_chunk={player.x/16.0,player.z/16.0};
@@ -2357,10 +2431,10 @@ void control() {
     }
     else player.position+=delta;
 
-    //计时，每隔1秒player.save()一次：
+    //计时，每隔1秒save一次：
     static auto last_save=chrono::steady_clock::now();
     if(chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now()-last_save).count()>=1) {
-        player.save();
+        user_data.save();
         last_save=chrono::steady_clock::now();
     }
 
@@ -2421,7 +2495,7 @@ int command_compliter(const string& content){
         }
         else if(command=="/kill"){
             string target; if(!(stream>>target))player.position=world_spawn;
-            else if(contains(unordered_set{"@s","@a","@e","@p"},target))player.position=world_spawn;
+            else if(unordered_set<string>{"@s","@a","@e","@p"}.contains(target))player.position=world_spawn;
             else throw runtime_error("目标类型不存在");
             stage.world.message.set("已返回出生点","提示",{Config::confirm});
         }
@@ -2464,7 +2538,7 @@ int command_compliter(const string& content){
                     for(BlockType i=BlockType(0); i<BlockType::COUNT; i++)
                         blocktypes[to_str(i)]=i;
                 }; call_once(flag,init);
-                if(contains(blocktypes,convert_encoding(name,UTF_8,default_font)))block.first=blocktypes[convert_encoding(name,UTF_8,default_font)];
+                if(blocktypes.contains(convert_encoding(name,UTF_8,default_font)))block.first=blocktypes[convert_encoding(name,UTF_8,default_font)];
                 else throw runtime_error("不存在的方块类型");
             }
             if(!(stream>>sv))sv=0;

@@ -1987,13 +1987,13 @@ private:
         int y,x;
         pair<bool,bool>draw_border={true,true};
         function<int()>adjust;
-        function<void(selection_T&)>when_change;
-        selection_T selection=0;
+        function<void()>when_change;
+        selection_T&selection;
         Cubic_Bezier cubic_bezier;//缓动函数
         int start_x;
     public:
         static int total_height(){ return height*1.5+pad*2; }
-        basic_setting_UI(string name,string attach,selection_T default_v,function<int()>adjust,function<void(selection_T&)>when_change,pair<bool,bool>draw_border={true,true}):
+        basic_setting_UI(string name,string attach,selection_T&default_v,function<int()>adjust,function<void()>when_change,pair<bool,bool>draw_border={true,true}):
             name(move(name)),attach(move(attach)),selection(default_v),adjust(move(adjust)),when_change(move(when_change)),draw_border(draw_border){}
         void Draw()override{
             y=adjust();
@@ -2026,7 +2026,7 @@ private:
             cubic_bezier.set();
 
             selection=!selection;
-            when_change(selection);
+            when_change();
         }
         using basic_setting_UI::basic_setting_UI;
     };
@@ -2060,7 +2060,7 @@ private:
             }
         }
     public:
-        select_setting_UI(string name,string attach,size_t default_v,function<int()>adjust,vector<string>s,function<void(size_t&)>when_change,pair<bool,bool>draw_border={true,true}):
+        select_setting_UI(string name,string attach,size_t&default_v,function<int()>adjust,vector<string>s,function<void()>when_change,pair<bool,bool>draw_border={true,true}):
             basic_setting_UI(move(name),move(attach),default_v,adjust,when_change,draw_border),select_str(move(s))
         {
             dx.resize(select_str.size());individual_x.resize(select_str.size());
@@ -2071,7 +2071,7 @@ private:
                 if(contains<int>(pos.x,individual_x[i]-dx[i]/2,individual_x[i]+dx[i]/2)){
                     start_x=individual_x[selection];start_dx=dx[selection];selection=i;
                     cubic_bezier.set();
-                    when_change(selection);
+                    when_change();
                     return;
                 }
         }
@@ -2796,35 +2796,31 @@ public:
             data.selecting=1;
         });
 
-        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"潜行时回到地面","",false,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()/2;},
-            [](bool& selection){stage.settings.sneak_to_floor=selection;}});
+        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"潜行时回到地面","",stage.settings.sneak_to_floor,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()/2;},
+            [](){}});
 
-        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"导航模式","",0,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*1.5;},{"默认","避雨","遮阳"},
-            [](size_t& selection){
-            stage.settings.navigation_mode=selection;
-            if(selection==1){
+        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"导航模式","",stage.settings.navigation_mode,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*1.5;},{"默认","避雨","遮阳"},
+            [](){
+            if(stage.settings.navigation_mode==1){
                 stage.settings.message.set("已开启避雨模式：雨竖直落下，裸露区与靠近裸露区会赋予极高权重","提示",{Config::confirm,Config::consistent});
                 stage.settings.message.set_consistent_time(1.5);
             }
-            if(selection==2){
+            if(stage.settings.navigation_mode==2){
                 stage.settings.navigation_mode=1;
                 stage.settings.message.set("由于遮阳功能尚未实现，暂时以避雨模式代替。预告：\n遮阳模式：按当前太阳位置与角度计算裸露区并赋予高权重","提示",{Config::confirm});
             }
         },{false,true}});
 
-        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"允许斜向导航","",true,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*2.5;},
-            [](bool& selection){stage.settings.allow_diagonal_movement=selection; },{false,true}});
+        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"允许斜向导航","",stage.settings.allow_diagonal_movement,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*2.5;},
+            [](){},{false,true}});
 
-        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"避雨模式高权重","高权重能保证露天路径少，但会大幅增加计算时长",2,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*3.5;},
+        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"避雨模式高权重","高权重能保证露天路径少，但会大幅增加计算时长",stage.settings.huge_open_air_weight,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*3.5;},
             {"关闭","开启","自动(线性插值)"},
-            [](size_t& selection){stage.settings.huge_open_air_weight=selection; },{false,true}});
+            [](){},{false,true}});
 
-        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"渲染距离模式","",0,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*4.5;},
+        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"渲染距离模式","",stage.settings.render_distance_mode,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*4.5;},
             {"曼哈顿距离(性价比高)","切比雪夫距离(同MC)","欧几里得距离(圆)"},
-            [](size_t& selection){
-            stage.settings.render_distance_mode=selection;
-            ChunksFaces.CacheFaces();
-        },{false,true}});
+            [](){ChunksFaces.CacheFaces();},{false,true}});
     }
 }click_UI;
 

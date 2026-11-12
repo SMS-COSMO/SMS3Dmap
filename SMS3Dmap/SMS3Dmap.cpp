@@ -338,6 +338,7 @@ int main(){
 #else
         ShowWindow(GetConsoleWindow(),SW_SHOW);
 #endif
+        //ShowWindow(GetConsoleWindow(),SW_SHOW);
         // 将 Win32 窗口句柄转换为 EGL 可以理解的类型
         // EGLNativeWindowType 在 Windows 上实际就是 HWND
         nativeWindow=reinterpret_cast<EGLNativeWindowType>(hwnd);

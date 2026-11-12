@@ -252,119 +252,6 @@ public:
         return fps;
     }
 }; inline FPS_struct FPS;
-enum class Effect{
-    speed,jump_boost,
-    COUNT
-};
-Effect& operator++(Effect& a,int) {
-    if(a==Effect::COUNT)throw out_of_range("错误：Effect溢出");
-    a=Effect(int(a)+1);
-    return a;
-}
-string to_str(Effect effect){
-    switch(effect){
-    case Effect::speed:return "速度";
-    case Effect::jump_boost:return "跳跃提升";
-    default:throw out_of_range("不存在的效果");
-    }
-}
-struct player_data {
-    union {
-        vec3 position;//位置向量
-        struct {
-            float x,y,z;
-        };
-    };
-
-    vec3 direction;//方向向量（长度为1）
-    gamemode mode;
-    float vy=0;
-    bool w_pressing=0,a_pressing=0,s_pressing=0,d_pressing=0,space_pressing=0,shift_pressing=0;
-    float advance,lateral;//前进分量与横移分量
-
-    struct Mouse_State{
-        bool pressing;
-        chrono::steady_clock::time_point downTime;
-        ivec2 last_pos,this_pos;
-        Mouse_State(bool pressing=false,
-            chrono::steady_clock::time_point downTime=chrono::steady_clock::now(),
-            ivec2 last_pos={0,0},ivec2 this_pos={0,0}):
-            pressing(pressing),downTime(downTime),last_pos(last_pos),this_pos(this_pos){}
-    };
-    unordered_map<int,Mouse_State>ms;
-
-    unordered_map<Effect,uint8_t>effects;
-    player_data(vec3 pos,gamemode mode=gamemode::visitor):
-        position(pos),direction(0,0,-1),mode(mode) {
-        ms[0]={}; ms[1]={};
-        for(Effect effect=Effect(0); effect<Effect::COUNT; effect++)
-            effects[effect]=0;
-    }
-    uint8_t& operator[](Effect effect){
-        return effects[effect];
-    }
-    void init();
-}; inline player_data player(world_spawn,gamemode::visitor);
-class User_Data {
-private:
-    static gamemode to_gamemode(int v) {
-        switch(v) {
-        case 1: return gamemode::creative;
-        case 2: return gamemode::spectator;
-        default: return gamemode::visitor;
-        }
-    }
-public:
-    vec3& position;
-    vec3& direction;
-    gamemode& mode;
-
-    User_Data(): position(player.position),direction(player.direction),mode(player.mode){}
-
-    void save() const {
-#ifdef __ANDROID__
-        if(g_epath.empty()) return;
-#endif
-        json j;
-        j["version"]=GameVersion;
-        j["position"]=json::array({position.x,position.y,position.z});
-        j["direction"]=json::array({direction.x,direction.y,direction.z});
-        j["mode"]=int(mode);
-        j["first_run"]=first_run;
-
-        ofstream fout(ePath("player_data.json"));
-        if(!fout) return;
-        fout<<j.dump(4);
-    }
-
-    bool load() {
-        ifstream fin(ePath("player_data.json"));
-        if(!fin) return false;
-        json j=json::parse(fin,nullptr,false);
-        if(j.is_discarded()||!j.is_object()) return false;
-
-        auto read_vec3=[](const json& arr,float& x,float& y,float& z) {
-            if(arr.is_array()&&arr.size()==3) {
-                x=arr[0].get<float>();
-                y=arr[1].get<float>();
-                z=arr[2].get<float>();
-            }
-        };
-        if(j.contains("position"))  read_vec3(j["position"],position.x,position.y,position.z);
-        if(j.contains("direction")) read_vec3(j["direction"],direction.x,direction.y,direction.z);
-
-        mode=to_gamemode(j.value("mode",int(mode)));
-        first_run=j.value("first_run",first_run);
-        return true;
-    }
-};
-inline User_Data user_data;
-
-inline void player_data::init() {
-    user_data.load();   // 文件不存在或损坏时保持默认值
-    if(mode==gamemode::visitor) sight_height=1.62;
-    else sight_height=0.1;
-}
 bool in_rect(ivec2 dot,ivec2 pos,int width,int height){
     return pos.x-width/2<=dot.x&&dot.x<=pos.x+width/2
         &&pos.y-height/2<=dot.y&&dot.y<=pos.y+height/2;
@@ -601,6 +488,59 @@ public:
 
     bool easing()const{ return duration_cast<milliseconds>(steady_clock::now()-start).count()<time*1000; }
 };
+enum class Effect{
+    speed,jump_boost,
+    COUNT
+};
+Effect& operator++(Effect& a,int) {
+    if(a==Effect::COUNT)throw out_of_range("错误：Effect溢出");
+    a=Effect(int(a)+1);
+    return a;
+}
+string to_str(Effect effect){
+    switch(effect){
+    case Effect::speed:return "速度";
+    case Effect::jump_boost:return "跳跃提升";
+    default:throw out_of_range("不存在的效果");
+    }
+}
+struct player_data {
+    union {
+        vec3 position;//位置向量
+        struct {
+            float x,y,z;
+        };
+    };
+
+    vec3 direction;//方向向量（长度为1）
+    gamemode mode;
+    float vy=0;
+    bool w_pressing=0,a_pressing=0,s_pressing=0,d_pressing=0,space_pressing=0,shift_pressing=0;
+    float advance,lateral;//前进分量与横移分量
+
+    struct Mouse_State{
+        bool pressing;
+        chrono::steady_clock::time_point downTime;
+        ivec2 last_pos,this_pos;
+        Mouse_State(bool pressing=false,
+            chrono::steady_clock::time_point downTime=chrono::steady_clock::now(),
+            ivec2 last_pos={0,0},ivec2 this_pos={0,0}):
+            pressing(pressing),downTime(downTime),last_pos(last_pos),this_pos(this_pos){}
+    };
+    unordered_map<int,Mouse_State>ms;
+
+    unordered_map<Effect,uint8_t>effects;
+    player_data(vec3 pos,gamemode mode=gamemode::visitor):
+        position(pos),direction(0,0,-1),mode(mode) {
+        ms[0]={}; ms[1]={};
+        for(Effect effect=Effect(0); effect<Effect::COUNT; effect++)
+            effects[effect]=0;
+    }
+    uint8_t& operator[](Effect effect){
+        return effects[effect];
+    }
+    void init();
+}; inline player_data player(world_spawn,gamemode::visitor);
 
 enum class Config{
     confirm,error,ask,consistent
@@ -757,6 +697,114 @@ inline void Input::write(const string& text){
     else content=text;
 }
 
+class User_Data {
+private:
+    static gamemode to_gamemode(int v) {
+        switch(v) {
+        case 1: return gamemode::creative;
+        case 2: return gamemode::spectator;
+        default: return gamemode::visitor;
+        }
+    }
+public:
+    vec3& position=player.position;
+    vec3& direction=player.direction;
+    gamemode& mode=player.mode;
+
+    // ---- 设置页面（Stage::Settings）中需要持久化到 player_data.json 的用户设置项 ----
+    // 以引用方式直接绑定 Stage 中的实际字段：读写这些成员等价于操作界面上的设置项，
+    // 因此无需在设置页与存档之间做同步拷贝，也不会出现两处状态不一致。
+    /// 中文数字映射：搜索时是否把汉字“零”~“九”当作对应阿拉伯数字参与匹配
+    bool& Chinese_numerical_mapping=stage.settings.Chinese_numerical_mapping;
+    /// 允许导航寻路走对角线：开启后寻路可斜向穿行，关闭则只走四个正交方向
+    bool& allow_diagonal_movement=stage.settings.allow_diagonal_movement;
+    /// 潜行时回到地面：潜行状态下是否把视点吸附回地面高度
+    bool& sneak_to_floor=stage.settings.sneak_to_floor;
+    /// 导航模式：路线规划算法分支的选择项下标
+    size_t& navigation_mode=stage.settings.navigation_mode;
+    /// 极大避雨权重：避雨路径计算中“极大开阔空间”的权重，有效范围从 1 开始
+    size_t& huge_open_air_weight=stage.settings.huge_open_air_weight;
+    /// 渲染距离模式：0 曼哈顿距离、1 切比雪夫距离、2 欧几里得距离
+    size_t& render_distance_mode=stage.settings.render_distance_mode;
+
+    void save() const {
+#ifdef __ANDROID__
+        if(g_epath.empty()) return;
+#endif
+        json j;
+        j["version"]=GameVersion;
+        j["position"]=json::array({position.x,position.y,position.z});
+        j["direction"]=json::array({direction.x,direction.y,direction.z});
+        j["mode"]=int(mode);
+        j["first_run"]=first_run;
+
+        // 设置页面的用户设置项集中写入 settings 子对象，与玩家状态一起落盘，
+        // 这样后续新增设置项只需在这里增删键值，不改动文件结构
+        j["settings"]=json::object({
+            {"Chinese_numerical_mapping",Chinese_numerical_mapping},
+            {"allow_diagonal_movement",allow_diagonal_movement},
+            {"sneak_to_floor",sneak_to_floor},
+            {"navigation_mode",navigation_mode},
+            {"huge_open_air_weight",huge_open_air_weight},
+            {"render_distance_mode",render_distance_mode}
+            });
+
+        ofstream fout(ePath("player_data.json"));
+        if(!fout) return;
+        fout<<j.dump(4);
+    }
+
+    bool load() {
+        ifstream fin(ePath("player_data.json"));
+        if(!fin) return false;
+        json j=json::parse(fin,nullptr,false);
+        if(j.is_discarded()||!j.is_object()) return false;
+
+        auto read_vec3=[](const json& arr,float& x,float& y,float& z) {
+            if(arr.is_array()&&arr.size()==3) {
+                x=arr[0].get<float>();
+                y=arr[1].get<float>();
+                z=arr[2].get<float>();
+            }
+        };
+        if(j.contains("position"))  read_vec3(j["position"],position.x,position.y,position.z);
+        if(j.contains("direction")) read_vec3(j["direction"],direction.x,direction.y,direction.z);
+
+        mode=to_gamemode(j.value("mode",int(mode)));
+        first_run=j.value("first_run",first_run);
+
+        // 设置项：老版本存档没有 settings 键时整段跳过，保持当前（即默认）值，保证向下兼容
+        if(j.contains("settings")&&j["settings"].is_object()) {
+            const json& s=j["settings"];
+            // 布尔项类型不符时同样保留原值，避免存档被手工改坏导致设置被意外重置
+            auto read_bool=[&s](const char* key,bool& target) {
+                if(s.contains(key)&&s[key].is_boolean()) target=s[key].get<bool>();
+            };
+            read_bool("Chinese_numerical_mapping",Chinese_numerical_mapping);
+            read_bool("allow_diagonal_movement",allow_diagonal_movement);
+            read_bool("sneak_to_floor",sneak_to_floor);
+
+            // 下标/权重类字段来自存档文件，属于外部输入，必须钳制到界面提供的合法区间，
+            // 否则选项下标或 switch 分支可能越界
+            auto read_index=[&s](const char* key,size_t& target,size_t max_value) {
+                if(!s.contains(key)||!(s[key].is_number_unsigned()||s[key].is_number_integer())) return;
+                long long v=s[key].get<long long>();
+                target=size_t(std::clamp<long long>(v,0,static_cast<long long>(max_value)));
+            };
+            read_index("navigation_mode",navigation_mode,1);           // 界面选项：默认/避雨（遮阳暂以避雨代替）
+            read_index("huge_open_air_weight",huge_open_air_weight,2);  // 界面选项：关闭/开启/自动
+            read_index("render_distance_mode",render_distance_mode,2);  // 界面选项：曼哈顿/切比雪夫/欧几里得
+        }
+        return true;
+    }
+};
+inline User_Data user_data;
+
+inline void player_data::init() {
+    user_data.load();   // 文件不存在或损坏时保持默认值
+    if(mode==gamemode::visitor) sight_height=1.62;
+    else sight_height=0.1;
+}
 struct Location{
     union{
         ivec3 pos=player.position;
@@ -1679,94 +1727,6 @@ private:
     size_t last_mode;
     mutex need_change;
     condition_variable cv;
-    void merge(ivec2 chunk,vector<vector<Block>>& resource,Facing facing,int k,array<vector<GPUFace>,3>& result) {
-        switch(facing) {
-        case Facing::Down:
-        case Facing::Up:
-            for(int lz=0; lz<16; lz++)
-                for(int lx=0; lx<16;) {
-                    if(resource[lx][lz].first==BlockType::air) {
-                        lx++;    //跳过空方块
-                        continue;
-                    }
-                    int rx=lx;
-                    for(; rx+1<16; rx++) //寻找在x轴上连续的相同面
-                        if(resource[lx][lz]!=resource[rx+1][lz])break;
-                    int rz=lz;
-                    for(; rz+1<16; rz++) //寻找在z轴上连续的相同面
-                        if([lx,rx,lz,rz,&resource]() { //判断在z轴上连续的面是否完全相同
-                            for(int i=lx; i<=rx; i++)
-                                if(resource[i][rz+1]!=resource[i][lz])return 1;
-                                return 0;
-                        }
-                    ())break;
-                    //记录合并后的面
-                    GPUFace face={{int16_t(chunk.x*16+lx),int16_t(k),int16_t(chunk.z*16+lz)},{uint8_t(rx-lx),uint8_t(rz-lz)},resource[lx][lz].first,resource[lx][lz].second,facing};
-                    if(clear_block.find(resource[lx][lz].first)!=clear_block.end())result[1].push_back(face);
-                    else result[0].push_back(face);
-                    for(int i=lx; i<=rx; i++) //将已合并的面标记为空，避免重复合并
-                        for(int k=lz; k<=rz; k++)
-                            resource[i][k].first=BlockType::air;
-                    lx=rx+1;//继续寻找下一个连续面
-                }
-            break;
-        case Facing::North:
-        case Facing::South:
-            for(int ly=0; ly<128; ly++)
-                for(int lx=0; lx<16;) {
-                    if(resource[lx][ly].first==BlockType::air) {
-                        lx++;    //跳过空方快
-                        continue;
-                    }
-                    int rx=lx;
-                    for(; rx+1<16; rx++) //寻找在x轴上连续的相同面
-                        if(resource[lx][ly]!=resource[rx+1][ly])break;
-                    int ry=ly;
-                    for(; ry+1<128; ry++) //寻找在y轴上连续的相同面
-                        if([lx,rx,ly,ry,&resource]() { //判断在y轴上连续的面是否完全相同
-                            for(int i=lx; i<=rx; i++)
-                                if(resource[i][ry+1]!=resource[i][ly])return 1;
-                                return 0;
-                        }
-                    ())break;
-                    GPUFace face={{int16_t(chunk.x*16+lx),int16_t(ly-Ydelta),int16_t(k)},{uint8_t(rx-lx),uint8_t(ry-ly)},resource[lx][ly].first,resource[lx][ly].second,facing};
-                    if(clear_block.find(resource[lx][ly].first)!=clear_block.end())result[1].push_back(face);
-                    else result[0].push_back(face);//记录合并后的面
-                    for(int i=lx; i<=rx; i++) //将已合并的面标记为空，避免重复合并
-                        for(int k=ly; k<=ry; k++)
-                            resource[i][k].first=BlockType::air;
-                    lx=rx+1;//继续寻找下一个连续面
-                }
-            break;
-        case Facing::West:
-        case Facing::East:
-            for(int ly=0; ly<128; ly++)
-                for(int lz=0; lz<16;) {
-                    if(resource[ly][lz].first==BlockType::air) {
-                        lz++;    //跳过空方快
-                        continue;
-                    }
-                    int rz=lz;
-                    for(; rz+1<16; rz++) //寻找在z轴上连续的相同面
-                        if(resource[ly][lz]!=resource[ly][rz+1])break;
-                    int ry=ly;
-                    for(; ry+1<128; ry++) //寻找在y轴上连续的相同面
-                        if([ly,lz,rz,ry,&resource]() { //判断在y轴上连续的面是否完全相同
-                            for(int k=lz; k<=rz; k++)
-                                if(resource[ry+1][k]!=resource[ly][k])return 1;
-                                return 0;
-                        }
-                    ())break;
-                    GPUFace face={{int16_t(k),int16_t(ly-Ydelta),int16_t(chunk.second*16+lz)},{uint8_t(rz-lz),uint8_t(ry-ly)},resource[ly][lz].first,resource[ly][lz].second,facing};
-                    if(clear_block.find(resource[ly][lz].first)!=clear_block.end())result[1].push_back(face);
-                    else result[0].push_back(face);//记录合并后的面
-                    for(int k=ly; k<=ry; k++) //将已合并的面标记为空，避免重复合并
-                        for(int i=lz; i<=rz; i++)
-                            resource[k][i].first=BlockType::air;
-                    lz=rz+1;//继续寻找下一个连续面
-                }
-        }
-    }
     void Merge(ivec2 chunk,vector<vector<vector<Block>>>& resource,Facing facing,array<vector<GPUFace>,3>& result) {
         switch(facing) {
         case Facing::Down:
@@ -1859,6 +1819,8 @@ private:
         }
     }
     void merge_faces(ivec2 chunk) { //面合并算法
+        //添加测试计时
+		//auto start=chrono::high_resolution_clock::now();
         array<vector<GPUFace>,3>result;
         auto ck=move(chunks[chunk]);
         for(Facing facing=Facing(0); facing<Facing::COUNT; facing++) {
@@ -1892,13 +1854,16 @@ private:
                             if(x<15)if(!clear_block.contains(ck[x+1][y][z].first))continue;
                             break;
                         }
-                        faces[x][y][z]=chunks[chunk][x][y][z];//未被遮挡
+                        faces[x][y][z]=ck[x][y][z];//未被遮挡
                     }
             Merge(chunk,faces,facing,result);
         }
         lock_guard<mutex>lock(changing);
         faces[chunk].swap(result);
         calculated.insert(chunk);
+		/*auto end=chrono::high_resolution_clock::now();
+		auto duration=chrono::duration_cast<chrono::milliseconds>(end-start).count();
+        cout<<duration<<endl;*/
     }
     bool unchanged(bool set=false){
         player_chunk={player.x/16.0,player.z/16.0};
@@ -2029,160 +1994,6 @@ public:
     void CacheFaces() {
         if(!unchanged())cv.notify_one();
     }
-    /// <summary>
-    /// 将单个方块添加至面合并结果中，以在屏幕上显示新方块。
-    /// </summary>
-    void add_block(int x,int y,int z) {
-        //约定：小接触面=(x,y,z)的面与其接触的大小为1*1的面；
-        //大接触面=小接触面所在平面与区块的交集
-        //近接触面=(x,y,z)的面所在平面与区块的交集
-        if(y<-Ydelta||y>max_Y)return;
-        ivec2 chunk={floor(x/16.0),floor(z/16.0)};
-        if(calculated.find(chunk)==calculated.end()) {
-            recal_chunk(chunk);
-            return;
-        }
-        if(chunk==calculating_chunk) {
-            calculating=0;    //将auto_cache_faces的计算标记为无效，使其重新计算
-            return;
-        }
-        vector<vector<Block>>resource[6][2];//储存小接触面，其中resource[face][0]为近小接触面，resource[face][1]为远小接触面
-        //初始化resource
-        for(int i=0; i<2; i++)
-            for(Facing facing=Facing(0); facing<Facing(6); facing++)
-                switch(facing) {
-                case Facing::Down:
-                case Facing::Up:
-                    resource[int(facing)][i].resize(16,vector<Block>(16,{BlockType::air,0}));
-                    break;
-                case Facing::North:
-                case Facing::South:
-                    resource[int(facing)][i].resize(16,vector<Block>(128,{BlockType::air,0}));
-                    break;
-                case Facing::West:
-                case Facing::East:
-                    resource[int(facing)][i].resize(128,vector<Block>(16,{BlockType::air,0}));
-                    break;
-                }
-        array<vector<GPUFace>,3>result;
-        for(int i=0; i<3; i++)result[i].reserve(faces[chunk][i].size());
-        for(int i=0; i<2; i++)
-            for(auto& j:faces[chunk][i]) { //寻找大接触面，并记录到resource中
-                switch(j.face) {
-                case Facing::Down:
-                case Facing::Up: {
-                    int k=j.position[1]==y?0:j.position[1]+(j.face==Facing::Up?1:-1)==y?1:-1;
-                    if(k==-1) {
-                        result[i].push_back(j);//如果接触面不在被修改方块的上下，则该面不受影响，直接加入结果
-                        break;
-                    }
-                    int x=j.position[0]&15,z=j.position[2]&15;//计算相对坐标
-                    for(int dx=0; dx<=j.delta[0]; dx++)
-                        for(int dz=0; dz<=j.delta[1]; dz++)
-                            resource[int(j.face)][k][x+dx][z+dz]={j.id,j.sv};
-                    break;
-                }
-                case Facing::North:
-                case Facing::South: {
-                    int k=j.position[2]==z?0:j.position[2]+(j.face==Facing::South?1:-1)==z?1:-1;
-                    if(k==-1) {
-                        result[i].push_back(j);//如果接触面不在被修改方块的南北，则该面不受影响，直接加入结果
-                        break;
-                    }
-                    int x=j.position[0]&15,y=j.position[1]+Ydelta;//计算相对坐标
-                    for(int dx=0; dx<=j.delta[0]; dx++)
-                        for(int dy=0; dy<=j.delta[1]; dy++)
-                            resource[int(j.face)][k][x+dx][y+dy]={j.id,j.sv};
-                    break;
-                }
-                case Facing::West:
-                case Facing::East: {
-                    int k=j.position[0]==x?0:j.position[0]+(j.face==Facing::East?1:-1)==x?1:-1;
-                    if(k==-1) {
-                        result[i].push_back(j);//如果接触面不在被修改方块的东西，则该面不受影响，直接加入结果
-                        break;
-                    }
-                    int y=j.position[1]+Ydelta,z=j.position[2]&15;//计算相对坐标
-                    for(int dz=0; dz<=j.delta[0]; dz++)
-                        for(int dy=0; dy<=j.delta[1]; dy++)
-                            resource[int(j.face)][k][y+dy][z+dz]={j.id,j.sv};
-                    break;
-                }
-                }
-
-            }
-        for(auto& i:faces[chunk][2])
-            if(i.position[0]!=x||i.position[1]!=y||i.position[2]!=z)result[2].push_back(i);
-
-        auto ck=move(chunks[chunk]);
-        for(Facing facing=Facing(0); facing<Facing(6); facing++) { //更新小接触面
-            switch(facing) {
-            case Facing::Down:
-            case Facing::Up: {
-                Block this_block=ck[x&15][y+Ydelta][z&15];
-                if(instance_block.contains(this_block.first)) {
-                    if(facing==Facing::Down)//添加该实例方块
-                        result[2].push_back({int16_t(x),int16_t(y),int16_t(z),0,0,this_block.first,this_block.second,facing});
-                    resource[int(facing)][0][x&15][z&15]={BlockType::air,0};
-                }
-                else resource[int(facing)][0][x&15][z&15]=this_block;
-                int k=facing==Facing::Up?-1:1;
-                bool this_is_clear=clear_block.contains(this_block.first);//近小接触面是否为透明方块
-                if(0<=y+Ydelta-k&&y+Ydelta-k<128)
-                    if(!clear_block.contains(ck[x&15][y+Ydelta-k][z&15].first))
-                        resource[int(facing)][0][x&15][z&15]={BlockType::air,0}; //删去被遮挡的近小接触面
-                if(!this_is_clear)
-                    resource[int(facing)][1][x&15][z&15]={BlockType::air,0}; //删去被遮挡的远小接触面
-                else if(0<=y+Ydelta+k&&y+Ydelta+k<128)
-                    if(!instance_block.contains(ck[x&15][y+Ydelta+k][z&15].first))
-                        resource[int(facing)][1][x&15][z&15]=ck[x&15][y+Ydelta+k][z&15];//添加未被遮挡的远小接触面
-                merge(chunk,resource[int(facing)][0],facing,y,result);
-                merge(chunk,resource[int(facing)][1],facing,y+k,result);
-                break;
-            }
-            case Facing::North:
-            case Facing::South: {
-                Block this_block=ck[x&15][y+Ydelta][z&15];
-                if(instance_block.contains(this_block.first))resource[int(facing)][0][x&15][y+Ydelta]={BlockType::air,0};
-                else resource[int(facing)][0][x&15][y+Ydelta]=this_block;
-                int k=facing==Facing::South?-1:1;
-                bool this_is_clear=clear_block.contains(this_block.first);//近小接触面是否为透明方块
-                if(floor((z-k)/16.0)==chunk.second)
-                    if(!clear_block.contains(ck[x&15][y+Ydelta][(z-k)&15].first))
-                        resource[int(facing)][0][x&15][y+Ydelta]={BlockType::air,0}; //删去被遮挡的近小接触面
-                if(!this_is_clear)
-                    resource[int(facing)][1][x&15][y+Ydelta]={BlockType::air,0}; //删去被遮挡的远小接触面
-                else if(floor((z+k)/16.0)==chunk.second)
-                    if(!instance_block.contains(ck[x&15][y+Ydelta][(z+k)&15].first))
-                        resource[int(facing)][1][x&15][y+Ydelta]=ck[x&15][y+Ydelta][(z+k)&15];//添加未被遮挡的远小接触面
-                merge(chunk,resource[int(facing)][0],facing,z,result);
-                merge(chunk,resource[int(facing)][1],facing,z+k,result);
-                break;
-            }
-            case Facing::West:
-            case Facing::East: {
-                Block this_block=ck[x&15][y+Ydelta][z&15];
-                if(instance_block.contains(this_block.first))resource[int(facing)][0][y+Ydelta][z&15]={BlockType::air,0};
-                else resource[int(facing)][0][y+Ydelta][z&15]=this_block;
-                int k=facing==Facing::East?-1:1;
-                bool this_is_clear=clear_block.contains(this_block.first);//近小接触面是否为透明方块
-                if(floor((x-k)/16.0)==chunk.first)
-                    if(!clear_block.contains(ck[(x-k)&15][y+Ydelta][z&15].first))
-                        resource[int(facing)][0][y+Ydelta][z&15]={BlockType::air,0}; //删去被遮挡的近小接触面
-                if(!this_is_clear)
-                    resource[int(facing)][1][y+Ydelta][z&15]={BlockType::air,0}; //删去被遮挡的远小接触面
-                else if(floor((x+k)/16.0)==chunk.first)
-                    if(!instance_block.contains(ck[(x+k)&15][y+Ydelta][z&15].first))
-                        resource[int(facing)][1][y+Ydelta][z&15]=ck[(x+k)&15][y+Ydelta][z&15];//添加未被遮挡的远小接触面
-                merge(chunk,resource[int(facing)][0],facing,x,result);
-                merge(chunk,resource[int(facing)][1],facing,x+k,result);
-                break;
-            }
-            }
-        }
-        lock_guard<mutex>lock(changing);
-        faces[chunk].swap(result);
-    }
     faces_struct():last_player_chunk{floor(player.x/16),floor(player.z/16)} {
 #ifndef NO_RENDER
         thread(&faces_struct::auto_cache_faces,this).detach();
@@ -2197,8 +2008,8 @@ public:
 /// <param name="z">目标位置的 z 坐标</param>
 /// <param name="block">要写入的位置的方块数据</param>
 /// <param name="cal">默认为true。表示写入后是否将该方块添加至面合并结果中，以在屏幕上显示新方块（有一定性能损耗）。
-/// 如果选择false，则需要手动调用ChunksFaces.add_block(x,y,z)来将单个方块添加至面合并结果中，或使用ChunksFaces.recal_chunk来重新计算整个区块的面合并，才能在屏幕上显示新方块。
-/// 选择false可以在需要写入大量方块时提高性能，但可能会导致屏幕上显示的方块与实际数据不一致，直到调用add_block或recal_chunk为止。
+/// 如果选择false，则需要手动调用ChunksFaces.recal_chunk(x,z)来重新计算整个区块的面合并，才能在屏幕上显示新方块。
+/// 选择false可以在需要写入大量方块时提高性能，但可能会导致屏幕上显示的方块与实际数据不一致，直到调用recal_chunk为止。
 /// </param>
 inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
     if(y<-Ydelta||y>max_Y)return;
@@ -2225,7 +2036,7 @@ inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
             chunks.erase(name); unsaved.erase(name); chunks_order.erase(name);
         }
     }
-    if(cal)ChunksFaces.add_block(x,y,z);//recal_chunk(x,z)
+    if(cal)ChunksFaces.recal_chunk(x,z);
 }
 bool is_int(float a) {
     return abs(int(a)-a)==0;    //是整数
