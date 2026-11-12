@@ -20,20 +20,20 @@ namespace Navigation {
     inline bool is_walkable(const ivec3& p){
         // chunks 的 y 范围在 world_data.h 中受限，这里直接调用 chunks(...) 得到方块类型
         auto b=chunks(p.x,p.y,p.z);
-        if(b.first!=BlockType::air) return false; // 当前不是空气，不能站立
+        if(b.type!=BlockType::air) return false; // 当前不是空气，不能站立
         // 下方格子必须存在且不是空气，允许在地面边缘站立
         auto below=chunks(p.x,p.y-1,p.z);
-        return (below.first!=BlockType::air);
+        return (below.type!=BlockType::air);
     }
 
     // 与 NavigateTo 中相同的检查：当前格子和上方一格必须为空，且下方不能是空气
     inline bool IsStandableWithHeadroom(const ivec3& p){
         auto cur=chunks(p.x,p.y,p.z);
-        if(cur.first!=BlockType::air) return false;
+        if(cur.type!=BlockType::air) return false;
         auto above=chunks(p.x,p.y+1,p.z);
-        if(above.first!=BlockType::air) return false;
+        if(above.type!=BlockType::air) return false;
         auto below=chunks(p.x,p.y-1,p.z);
-        if(below.first==BlockType::air) return false;
+        if(below.type==BlockType::air) return false;
         return true;
     }
 
@@ -77,17 +77,17 @@ namespace Navigation {
         auto is_standable_with_headroom=[&](const ivec3& p)->bool{
             // 当前格子和上方格子必须为空气，且下方不能是空气
             auto cur=chunks(p.x,p.y,p.z);
-            if(cur.first!=BlockType::air) return false;
+            if(cur.type!=BlockType::air) return false;
             auto above=chunks(p.x,p.y+1,p.z);
-            if(above.first!=BlockType::air) return false;
+            if(above.type!=BlockType::air) return false;
             auto below=chunks(p.x,p.y-1,p.z);
-            if(below.first==BlockType::air) return false;
+            if(below.type==BlockType::air) return false;
             return true;
             };
 
         auto has_clearance=[&](const ivec3& p,int height)->bool{
             for(int i=0;i<height;i++)
-                if(chunks(p.x,p.y+i,p.z).first!=BlockType::air) return false;
+                if(chunks(p.x,p.y+i,p.z).type!=BlockType::air) return false;
             return true;
         };
 

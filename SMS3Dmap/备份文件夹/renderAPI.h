@@ -11,13 +11,13 @@
 #include<fstream>
 #include <functional>
 #include"world_data.h"
+//#include"test.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 
 #include "stb_image.h"
 #include"NAVIGATION.h"
 #include "smol-atlas.h"
-//#include"test.h"
 
 #include<iostream>
 //#define GBK UTF_8
@@ -427,7 +427,7 @@ public:
             lock_guard<mutex> lock(ChunksFaces.changing);
 
             for(const auto& chunk_coord:ChunksFaces.calculated){
-                if(!(contains(visible,chunk_coord)?
+                if(!(visible.contains(chunk_coord)?
                     visible[chunk_coord]:IsChunkVisible(chunk_coord,frustumPlanes)
                     ))
                     continue;//区块完全在视锥体外
@@ -538,6 +538,7 @@ private:
     ivec2 dirty_max{0,0};              // 脏矩形右下角（不含）
     smol_atlas_t* rect_atlas;
     vector<uint8_t>fontData;//原始字体矢量图数据，供FreeType随时读取
+    size_t basic_Chinese_height;
 
     GLuint program=0;//文字渲染着色器程序
     GLuint textureID=0;//文字图集纹理对象
@@ -853,8 +854,7 @@ private:
             it=CPUchars.find(U' ');
             if(it==CPUchars.end())return height/2.0f;
         }
-        int denom=max_bitmap_top-min_bitmap_button;
-        float scale=float(height)/(denom>0?denom:char_height);
+        float scale=float(height)/basic_Chinese_height;
         return it->second.advance*scale;
     }
 
@@ -943,6 +943,35 @@ public:
             atlas_height=face->size->metrics.height>>6;//face->size->metrics.height>>6
             texture_atlas.resize(atlas_width*atlas_height);
             rect_atlas=sma_atlas_create(atlas_width,max_texture_size);
+
+            //预加载'国'字作为缩放基准
+            load_character(U'国');
+			basic_Chinese_height=CPUchars[U'国'].dy*0.8;
+
+            // ================= 调试：输出'国'字的像素图（* 不透明 / . 透明） =================
+            if(false){
+                const CPUChar& ch=CPUchars[U'国'];
+                // 位图在图集中的左下角像素（即 g.data[0] 落地的位置）
+                const int base_x=ch.x+ch.bitmap_left;             // 位图左边缘
+                const int base_y=ch.y-(ch.dy-ch.bitmap_top);      // 位图底边缘
+
+                cout<<"==== '国' 字形位图：dx="<<ch.dx<<", dy="<<ch.dy
+                    <<", bitmap_left="<<ch.bitmap_left
+                    <<", bitmap_top="<<ch.bitmap_top
+                    <<", advance="<<ch.advance<<" ====\n";
+
+                for(int row=ch.dy-1; row>=0; --row){                // 从位图顶行向下
+                    for(int col=0; col<ch.dx; ++col){
+                        uint8_t v=texture_atlas[(base_y+row)*atlas_width+base_x+col];
+                        cout<<(v>=128?'*':'.');                   // SDF 二值化阈值 128
+                    }
+                    cout<<'\n';
+                }
+                cout<<"==== end ====\n";
+            }
+
+
+
             inited=true;
             start_workers();
         }
@@ -1002,8 +1031,7 @@ public:
                 sum_px+=(int)estimate_char_width(cp,height);
             }
         }
-        int denom=max_bitmap_top-min_bitmap_button;
-        float scale=float(height)/(denom>0?denom:char_height);
+        float scale=float(height)/basic_Chinese_height;
         return {sum_raw*scale+sum_px,codepoints};
     }
 
@@ -1014,7 +1042,7 @@ public:
     float get_char_width(char32_t cp,int height){
         if(!inited)return 0;//未初始化
         load_character(cp);
-        float scale=float(height)/(max_bitmap_top-min_bitmap_button);
+        float scale=float(height)/basic_Chinese_height;
         return CPUchars[cp].advance*scale;
     }
 
@@ -1023,7 +1051,7 @@ public:
         auto [width,codepoints]=text_prepare(text,height,encoding);
         //return width;
         if(atlas_dirty)update_texture();
-        float scale=float(height)/(max_bitmap_top-min_bitmap_button);
+        float scale=float(height)/basic_Chinese_height;
         vec2 now_pos=vec2(pos)+vec2(-width,height)/2+vec2(0,-scale*max_bitmap_top);//字符原点位置
         vector<GPUChar>instances;instances.reserve(codepoints.size());
         size_t i=0;int cursor_x=pos.x+width/2;
@@ -1799,20 +1827,60 @@ class ReNavigate{
 private:
     mutex mtx;
 
+    // 对着既定路线检查玩家进度：
+    // 0=在路线上（顺手推进 route_index）
+    // 1=略微偏离（路线保持不变）
+    // 2=明显偏航（需要重算）
+    int check_progress(){
+        const ivec3 cur=player.position;//ivec3(vec3) 自动 floor
+        lock_guard<shared_mutex> write(stage.world.protect_route);
+        auto&route=stage.world.route;
+        if(route.empty())return 2;
+        size_t&index=stage.world.route_index;
+        if(index>=route.size())index=route.size()-1;
+        // 在当前节点附近开窗口：往前看 8 格，往后看 4 格
+        const size_t forward=8,backward=4;
+        const size_t begin=index>backward?index-backward:size_t(0);
+        const size_t end=std::min(route.size(),index+forward+1);
+        size_t best=index;
+        int best_h=INT_MAX,best_v=INT_MAX;
+        for(size_t i=begin;i<end;i++){
+            const int h=std::max(std::abs(route[i].x-cur.x),std::abs(route[i].z-cur.z));
+            const int v=std::abs(route[i].y-cur.y);
+            if(h<best_h||(h==best_h&&v<best_v)){best_h=h;best_v=v;best=i;}
+        }
+        const int route_tolerance=1;//水平偏差在这么多格以内算“就在路线上”，推进进度
+        const int replan_deviation=5;//水平偏差达到这么多格才重算路线
+        if(best_h<=route_tolerance&&best_v<=1){//就在路线上：推进进度，画面不跳
+            index=best;
+            return 0;
+        }
+        if(best_h<replan_deviation&&best_v<=1)return 1;//在路线旁边，继续沿用原路线
+        return 2;
+    }
+
     void navigate(){
         while(1){
             unique_lock<mutex> lock(mtx);
             cv.wait(lock,[]{return stage.world.navigating; });
-            ivec3 pos=player.position;
+            auto last_plan=std::chrono::steady_clock::now()-std::chrono::seconds(1);
+            auto interval=std::chrono::milliseconds(250);//重算最小间隔，算不出时指数退避
             while(stage.world.navigating){
-                this_thread::sleep_for(chrono::milliseconds(1));
-                if(pos!=ivec3(player.position)){//玩家位置发生变化，重新计算路径
-                    pos=player.position;
-                    auto route=Navigation::NavigateTo(stage.world.destination);
-                    if(route.size()){
-                        lock_guard<shared_mutex> write(stage.world.protect_route);
-                        stage.world.route=move(route);
-                    }
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                if(!stage.world.navigating)break;
+                if(check_progress()!=2)continue;//还走在既定路线上，什么都不用做
+                if(std::chrono::steady_clock::now()-last_plan<interval)continue;
+                auto route=Navigation::NavigateTo(stage.world.destination);
+                last_plan=std::chrono::steady_clock::now();
+                if(route.empty()){//算不出来就保留原路线并放慢重试，避免路线忽然消失
+                    interval=std::min(interval*2,std::chrono::milliseconds(2000));
+                    continue;
+                }
+                interval=std::chrono::milliseconds(250);
+                {
+                    lock_guard<shared_mutex> write(stage.world.protect_route);
+                    stage.world.route=move(route);
+                    stage.world.route_index=0;
                 }
             }
         }
@@ -1919,13 +1987,13 @@ private:
         int y,x;
         pair<bool,bool>draw_border={true,true};
         function<int()>adjust;
-        function<void(selection_T&)>when_change;
-        selection_T selection=0;
+        function<void()>when_change;
+        selection_T&selection;
         Cubic_Bezier cubic_bezier;//缓动函数
         int start_x;
     public:
         static int total_height(){ return height*1.5+pad*2; }
-        basic_setting_UI(string name,string attach,selection_T default_v,function<int()>adjust,function<void(selection_T&)>when_change,pair<bool,bool>draw_border={true,true}):
+        basic_setting_UI(string name,string attach,selection_T&default_v,function<int()>adjust,function<void()>when_change,pair<bool,bool>draw_border={true,true}):
             name(move(name)),attach(move(attach)),selection(default_v),adjust(move(adjust)),when_change(move(when_change)),draw_border(draw_border){}
         void Draw()override{
             y=adjust();
@@ -1958,7 +2026,7 @@ private:
             cubic_bezier.set();
 
             selection=!selection;
-            when_change(selection);
+            when_change();
         }
         using basic_setting_UI::basic_setting_UI;
     };
@@ -1992,7 +2060,7 @@ private:
             }
         }
     public:
-        select_setting_UI(string name,string attach,size_t default_v,function<int()>adjust,vector<string>s,function<void(size_t&)>when_change,pair<bool,bool>draw_border={true,true}):
+        select_setting_UI(string name,string attach,size_t&default_v,function<int()>adjust,vector<string>s,function<void()>when_change,pair<bool,bool>draw_border={true,true}):
             basic_setting_UI(move(name),move(attach),default_v,adjust,when_change,draw_border),select_str(move(s))
         {
             dx.resize(select_str.size());individual_x.resize(select_str.size());
@@ -2003,7 +2071,7 @@ private:
                 if(contains<int>(pos.x,individual_x[i]-dx[i]/2,individual_x[i]+dx[i]/2)){
                     start_x=individual_x[selection];start_dx=dx[selection];selection=i;
                     cubic_bezier.set();
-                    when_change(selection);
+                    when_change();
                     return;
                 }
         }
@@ -2058,8 +2126,13 @@ public:
             if(region_inited){//高亮信息显示
                 string information;
                 if(stage.world.navigating){
-                    information="剩余距离："+i_s(stage.world.route.size())+"m";
-                }
+ 				   size_t remain=0;
+				    {
+  				      shared_lock<shared_mutex> read(stage.world.protect_route);
+				        remain=stage.world.route.size()>stage.world.route_index?stage.world.route.size()-stage.world.route_index:0;
+  				  }
+				    information="剩余距离："+i_s(remain)+"m";
+				}
                 else{
                     auto block=point_block(player.position+vec3{0,sight_height,0},player.direction);
                     if(block)information=to_str(chunks(block->x,block->y,block->z).first);
@@ -2302,7 +2375,7 @@ public:
 
                     changing=data.change_state&&data.change_id==i;
                     if(changing){//绘制坐标
-                        data.id_dx=id_dx;data.name_dx=name_dx;
+                        data.id_dx=max<int>(id_dx,height*1.5);data.name_dx=max<int>(name_dx,height*1.5);
                         int this_rx=window_width/2-pad*2;
                         size_t axis=data.change_state-3;
                         for(int j=2;j>=0;j--){
@@ -2350,13 +2423,16 @@ public:
                 if(data.change_state==exclude)return;
                 string text=change_text.read();
                 switch(data.change_state){
-                case 1:locations[last_k].id=text;break;
-                case 2:locations[last_k].name=text;break;
-                case 3:case 4:case 5:{
-                    size_t axis=data.change_state-3;
-                    locations[last_k].pos[axis]=format_digit(axis,text);
-                    break;
-                }
+                    case 1:locations[last_k].id=text.empty()?convert_encoding<string,string>("无编号",default_font,UTF_8):text;break;
+                    case 2:locations[last_k].name=text.empty()?convert_encoding<string,string>("无名称",default_font,UTF_8):text;break;
+                    case 3:case 4:case 5:{
+                        size_t axis=data.change_state-3;
+                        try{locations[last_k].pos[axis]=format_digit(axis,text);}
+					    catch(exception& e){
+						    stage.search.message.set(e.what(),"错误",{Config::confirm,Config::error});
+					    }
+                        break;
+                    }
                 }
                 locations.save();
             };
@@ -2367,7 +2443,7 @@ public:
                 }
             }
             if(k<0){//此时k==-1，表示“添加点位”框
-                locations.add_to_head();
+                locations.add_to_head({"无编号","新建点位"});
                 stage.search.roll_y+=data.indual_height;//营造视觉上新插入的点位替换原来的“添加点位”框的效果
                 change_text.write(locations[0].id);//此时locations[0].id应为空，这里为了明确意思不写""
                 start_text_input(change_text.get());
@@ -2386,6 +2462,7 @@ public:
                     stage.world.navigating=true;
                     lock_guard<shared_mutex> write(stage.world.protect_route);
                     stage.world.route=Navigation::NavigateTo(stage.world.destination);
+                    stage.world.route_index=0;
                     stage.search.message.close();
                     if(stage.world.route.size()){
                         search_text->write("");
@@ -2547,8 +2624,8 @@ public:
                         string text;
                         for(size_t i=0;i<locations.size();i++){
                             text+=format("{} {} {} {} {}",
-                                locations[i].id,locations[i].name,
-                                locations[i].x,locations[i].y,locations[i].z);
+                                locations[i].x,locations[i].y,locations[i].z,
+                                locations[i].id,locations[i].name);
                             if(i<locations.size()-1)text+='\n';
                         }
                         copyTextToClipboard(text,UTF_8);
@@ -2618,10 +2695,7 @@ public:
             };
             static auto stream_to_locations=[](stringstream& stream){
                 //将点位从纯文本转换到Location
-                new_locations.clear();Location location;
-                while(stream>>location.x>>location.y>>location.z
-                    >>location.id>>location.name)
-                    new_locations.push_back(location);
+                new_locations=read_locations_from_stream(stream);
 
                 //添加点位，去重
                 auto src_set=locations.get_src_set();
@@ -2715,42 +2789,38 @@ public:
             return in_rounded_rectangle(pos,data.center,data.dx,data.dy,pad);
         },[&](lloc_struct& data){
 #ifdef _WIN32
-            stage.settings.selection.set({"从剪切板导入","在资源管理器中打开文件"});
+            stage.settings.selection.set({"从剪切板导入","在文件资源管理器中打开文件"});
 #else
             stage.settings.selection.set({"从剪切板导入","从本地文件导入"});
 #endif
             data.selecting=1;
         });
 
-        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"潜行时回到地面","",false,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()/2;},
-            [](bool& selection){stage.settings.sneak_to_floor=selection;}});
+        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"潜行时回到地面","",stage.settings.sneak_to_floor,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()/2;},
+            [](){}});
 
-        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"导航模式","",0,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*1.5;},{"默认","避雨","遮阳"},
-            [](size_t& selection){
-            stage.settings.navigation_mode=selection;
-            if(selection==1){
+        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"导航模式","",stage.settings.navigation_mode,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*1.5;},{"默认","避雨","遮阳"},
+            [](){
+            if(stage.settings.navigation_mode==1){
                 stage.settings.message.set("已开启避雨模式：雨竖直落下，裸露区与靠近裸露区会赋予极高权重","提示",{Config::confirm,Config::consistent});
                 stage.settings.message.set_consistent_time(1.5);
             }
-            if(selection==2){
+            if(stage.settings.navigation_mode==2){
                 stage.settings.navigation_mode=1;
                 stage.settings.message.set("由于遮阳功能尚未实现，暂时以避雨模式代替。预告：\n遮阳模式：按当前太阳位置与角度计算裸露区并赋予高权重","提示",{Config::confirm});
             }
         },{false,true}});
 
-        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"允许斜向导航","",true,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*2.5;},
-            [](bool& selection){stage.settings.allow_diagonal_movement=selection; },{false,true}});
+        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"允许斜向导航","",stage.settings.allow_diagonal_movement,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*2.5;},
+            [](){},{false,true}});
 
-        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"避雨模式高权重","高权重能保证露天路径少，但会大幅增加计算时长",2,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*3.5;},
+        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"避雨模式高权重","高权重能保证露天路径少，但会大幅增加计算时长",stage.settings.huge_open_air_weight,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*3.5;},
             {"关闭","开启","自动(线性插值)"},
-            [](size_t& selection){stage.settings.huge_open_air_weight=selection; },{false,true}});
+            [](){},{false,true}});
 
-        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"渲染距离模式","",0,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*4.5;},
+        add_ui<select_setting_UI>(Page::settings,select_setting_UI{"渲染距离模式","",stage.settings.render_distance_mode,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*4.5;},
             {"曼哈顿距离(性价比高)","切比雪夫距离(同MC)","欧几里得距离(圆)"},
-            [](size_t& selection){
-            stage.settings.render_distance_mode=selection;
-            ChunksFaces.CacheFaces();
-        },{false,true}});
+            [](){ChunksFaces.CacheFaces();},{false,true}});
     }
 }click_UI;
 
@@ -2990,7 +3060,7 @@ inline void Message_Box::set(string message,string title,const unordered_set<Con
 
 inline void Message_Box::draw(){
     if(!init)return;
-    if(contains(config,Config::consistent)){
+    if(config.contains(Config::consistent)){
         if(chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now()-last_time).count()>=consistent_time*1000){
             this->close();return;
         }
@@ -3002,19 +3072,19 @@ inline void Message_Box::draw(){
         last_window={window_width,window_height};
     }
     ::draw(Primitive::rounded_rectangle_2D,{0,0},{width,height},pad*2,{1,1,1,0.8},{0,0,0,1},2);
-    bool error=contains(config,Config::error);
+    bool error=config.contains(Config::error);
     ::draw(Primitive::text_2D,{-width/2+pad,height/2-pad-th/2},title,th,{error,0,0,1},1,title_CE);
     int this_height=height/2-pad*3-th*1.5;
     for(auto i:messages){//分行绘制消息内容
         ::draw(Primitive::text_2D,{0,this_height},i,th,{0,0,0,1},0,UTF_8);
         this_height-=pad*0.5+th;
     }
-    if(contains(config,Config::confirm)||contains(config,Config::ask)){
+    if(config.contains(Config::confirm)||config.contains(Config::ask)){
         ivec2 pos={width/4,-height/2+pad*2+th/2};
         ::draw(Primitive::rounded_rectangle_2D,pos,{width/2-pad*2,th+pad*2},pad,{1,1,1,0.8},{0,0,0,1},2);
         ::draw(Primitive::text_2D,pos,"确认",th,{0,0,0,1},0,message_CE);
     }
-    if(contains(config,Config::ask)){
+    if(config.contains(Config::ask)){
         ivec2 pos={-width/4,-height/2+pad*2+th/2};
         ::draw(Primitive::rounded_rectangle_2D,pos,{width/2-pad*2,th+pad*2},pad,{1,1,1,0.8},{0,0,0,1},2);
         ::draw(Primitive::text_2D,pos,"取消",th,{0,0,0,1},0,message_CE);
@@ -3057,7 +3127,7 @@ void mouse_control(){
 #if defined(mobile_debug)||defined(__ANDROID__)
             if(slip_UI.in(i.second.last_pos))continue;
 #endif
-            if(!contains(moving,i.first)){//按下的第一帧
+            if(!moving.contains(i.first)){//按下的第一帧
                 moving[i.first]=i.second.this_pos;
             }
             else{
@@ -3143,13 +3213,15 @@ void Draw(bool interact=true){
                 static int Count=0;
                 int count=0;
                 shared_lock<shared_mutex> read(stage.world.protect_route);
-                for(size_t i=0;i<stage.world.route.size();++i){
-                    const ivec3* next=i+1<stage.world.route.size()?&stage.world.route[i+1]:nullptr;
-                    draw_core(stage.world.route[i],next,Count+count);
-
-                    count-=10;
-                    if(count/-10>30+Distance(vec3(stage.world.route[0])-player.position))break;
-                }
+				// 只绘制还没走过的那一段：路线本身不再随每一步移动而重算，画面因此稳定
+				const size_t route_begin=stage.world.route.empty()?size_t(0):std::min(stage.world.route_index,stage.world.route.size()-1);
+				for(size_t i=route_begin;i<stage.world.route.size();++i){
+				    const ivec3* next=i+1<stage.world.route.size()?&stage.world.route[i+1]:nullptr;
+				    draw_core(stage.world.route[i],next,Count+count);
+                    
+				    count-=10;
+				    if(count/-10>30+Distance(vec3(stage.world.route[route_begin])-player.position))break;
+				}
                 Count++;
                 glDepthMask(GL_TRUE);
                 if(stage.world.route.size())//绘制指向终点的红线
@@ -3177,6 +3249,15 @@ void Draw(bool interact=true){
             click_UI.Draw();
             slip_UI.Draw();
             stage.world.message.draw();
+
+
+
+            /*//绘制测试文本
+			draw(Primitive::text_2D,{0,0},"测试文本",30,{0,0,0,1},0,default_font);
+            //在测试文本上下边缘绘制水平线
+			int text_width=get_2Dtext_width("测试文本",30);
+			draw(Primitive::lines_2D,{{-text_width/2,15},{text_width/2,15}},vec4{1,0,0,1});
+            draw(Primitive::lines_2D,{{-text_width/2,-15},{text_width/2,-15}},vec4{1,0,0,1});*/
         }
         else if(stage.page==Page::search){
             try{

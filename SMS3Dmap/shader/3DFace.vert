@@ -1,7 +1,6 @@
 #version 300 es
 precision mediump float;
 precision mediump int;
-//int a[4]={1,2,3,4};
 uniform mat4 MVP;
 uniform int number;//每个面的小格数量（例：普通面为1，楼梯为4）
 // 实例数据（对应 GPUFace 结构）

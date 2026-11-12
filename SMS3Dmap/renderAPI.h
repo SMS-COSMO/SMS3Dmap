@@ -362,8 +362,8 @@ public:
         glBindVertexArray(VAO);
         glBindBuffer(GL_ARRAY_BUFFER,VBO);
 
-        VertexAttribIPointer(0,3,GL_SHORT,sizeof(GPUFace),offsetof(GPUFace,position));
-        VertexAttribIPointer(1,2,GL_UNSIGNED_BYTE,sizeof(GPUFace),offsetof(GPUFace,delta));
+        VertexAttribIPointer(0,3,GL_INT,sizeof(GPUFace),offsetof(GPUFace,position));
+        VertexAttribIPointer(1,2,GL_UNSIGNED_SHORT,sizeof(GPUFace),offsetof(GPUFace,delta));
         VertexAttribIPointer(2,1,GL_UNSIGNED_SHORT,sizeof(GPUFace),offsetof(GPUFace,id));
         VertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,sizeof(GPUFace),offsetof(GPUFace,sv));
         VertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,sizeof(GPUFace),offsetof(GPUFace,face));
@@ -2135,7 +2135,7 @@ public:
 				}
                 else{
                     auto block=point_block(player.position+vec3{0,sight_height,0},player.direction);
-                    if(block)information=to_str(chunks(block->x,block->y,block->z).first);
+                    if(block)information=to_str(chunks(block->x,block->y,block->z).type);
                 }
                 if(!information.empty()){
                     int width=get_2Dtext_width(information,height);

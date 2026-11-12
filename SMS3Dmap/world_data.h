@@ -187,6 +187,10 @@ BlockType& operator++(BlockType& a,int) {
 unordered_set<BlockType>clear_block={BlockType::air,BlockType::glass,BlockType::black_glass_pane,BlockType::stairs,BlockType::water,BlockType::smooth_stone_slab,
     BlockType::acacia_leaves,BlockType::jungle_leaves,BlockType::spruce_leaves,BlockType::oak_leaves
     performance_wait_manager}; //透明方块
+// 用于走 Box 拆解面合并的不规则方块（如楼梯、半砖）
+unordered_set<BlockType>entity_block={BlockType::stairs,BlockType::smooth_stone_slab performance_wait_manager};
+// 用于实例化渲染的极复杂方块（暂留空）
+//unordered_set<BlockType>instance_block={};
 unordered_set<BlockType>instance_block={BlockType::stairs,BlockType::smooth_stone_slab performance_wait_manager}; //不规则方块（如楼梯）
 enum class gamemode {
     visitor,
@@ -194,7 +198,13 @@ enum class gamemode {
     spectator
 };
 
-using Block=pair<BlockType,uint8_t>;//<方块ID，方块特殊值>
+struct Block{//<方块ID，方块特殊值>
+    BlockType type;
+    uint8_t sv;
+    Block()=default;
+	Block(BlockType type,uint8_t sv=0):type(type),sv(sv){}
+	bool operator==(const Block& other)const{return type==other.type&&sv==other.sv;}
+};
 using Chunk=array<array<array<Block,16>,128>,16>;
 
 inline int first_run;//程序于下载后初始化程度。0->首次运行，1->区块文件已从assets中加载
@@ -1350,8 +1360,8 @@ private:
     static void save_block(uint8_t s,ofstream& fout,Block block) {
         if(s<=0)return;//throw runtime_error("1");
         fout.write((char*)&s,sizeof(s));//写入连续的相同方块个数
-        fout.write((char*)&block.first,sizeof(block.first));
-        fout.write((char*)&block.second,sizeof(block.second));
+        fout.write((char*)&block.type,sizeof(block.type));
+        fout.write((char*)&block.sv,sizeof(block.sv));
     }
     void save_chunk(ivec2  chunk_name,const Chunk& chunk) {//保存区块到硬盘
         string filename=to_str(chunk_name);
@@ -1359,7 +1369,7 @@ private:
         for(int y=127; y>=0; y--)
             for(int x=15; x>=0; x--)
                 for(int z=15; z>=0; z--)
-                    if(chunk[x][y][z].first!=BlockType::air||(x==0&&y==0&&z==0)) {
+                    if(chunk[x][y][z].type!=BlockType::air||(x==0&&y==0&&z==0)) {
                         k=make_tuple(x,y,z);
                         x=y=z=-1;
                     }
@@ -1396,7 +1406,7 @@ private:
         auto& open=open_air[name];
         for(size_t x=0;x<16;x++)
             for(size_t z=0;z<16;z++){
-                int y=127;while(y>=0&&chunk[name][x][y][z].first==BlockType::air)y--;
+                int y=127;while(y>=0&&chunk[name][x][y][z].type==BlockType::air)y--;
                 auto& op=open[x][z];
                 if(y<0)op=nullopt;
                 else op=y;
@@ -1480,8 +1490,8 @@ private:
                                     block={BlockType::air,0};
                                     continue;
                                 }
-                                fin.read((char*)&same.first,sizeof(same.first));
-                                fin.read((char*)&same.second,sizeof(same.second));
+                                fin.read((char*)&same.type,sizeof(same.type));
+                                fin.read((char*)&same.sv,sizeof(same.sv));
                                 block=same;
                                 block_check(name,x,y,z,block,"Default");
                                 s--;
@@ -1594,7 +1604,7 @@ public:
     }
     const Block operator()(int x,int y,int z) {//只用于读取，不用于写入（因为不会触发changed）
         //LOGI("debug_sign operator() call");
-        if(y<-Ydelta||y>max_Y)return make_pair(BlockType::air,0);
+        if(y<-Ydelta||y>max_Y)return {BlockType::air,0};
         ivec2 name={floor(x/16.0),floor(z/16.0)};
         shared_lock<shared_mutex>read(protect_chunk);//保护判断chunk.contains(name)
         if(!chunk.contains(name)) {
@@ -1665,7 +1675,7 @@ public:
         if(is_open_air(pos.x,pos.y,pos.z))return basic_weight*20;//露天方块
         ivec2 name(pos.x/16.0,pos.z/16.0);
         cache_chunk(name);
-        int h=pos.y;while(chunk[name][pos.x&15][h+Ydelta][pos.z&15].first==BlockType::air&&h>=-Ydelta)h++;//找到该方块上方第一个非空气方块
+        int h=pos.y;while(chunk[name][pos.x&15][h+Ydelta][pos.z&15].type==BlockType::air&&h>=-Ydelta)h++;//找到该方块上方第一个非空气方块
         array<array<optional<uint8_t>,3>,3>open;//储存周围3*3格的露天方块最高y值
         if(contains(pos.x&15,1,14)&&contains(pos.z&15,1,14)){//pos在区块内部
             for(int dx=-1;dx<=1;dx++)
@@ -1708,11 +1718,12 @@ public:
 
 
 struct GPUFace {
-    int16_t position[3];//绝对坐标
-    uint8_t delta[2];//面在两个轴向上的长度
-    BlockType id;
-    uint8_t sv;
-    Facing face;
+    int32_t position[3];//绝对坐标 (1/16精度)
+    uint16_t delta[2];//面的宽和高 (1/16精度)
+    BlockType id;//方块类型
+    uint8_t sv;//方块状态值
+    Facing face;//朝向
+    //uint8_t padding[2];//显式填充，补齐到16字节以保证4字节对齐
 };
 //为了能够直接将GPUFace数组上传到GPU，GPUFace必须满足以下条件：
 static_assert(is_standard_layout_v<GPUFace>,"必须是标准布局");
@@ -1721,6 +1732,308 @@ static_assert(sizeof(GPUFace)%4==0,"大小必须是4的倍数");
 
 class faces_struct {
 private:
+    // ================= 面合并辅助结构体与函数 =================
+
+    /// <summary>
+    /// 方块局部的长方体（方块内部坐标范围 0~16，单位为 1/16）。
+    /// </summary>
+    struct Box {
+        ivec3 min;///< 最小角坐标（含）
+        ivec3 max;///< 最大角坐标（不含）
+    };
+
+    /// <summary>
+    /// 16x16 微元的位掩码，用 4 个 uint64_t 表示一个面上每个 1/16 微元是否可见。
+    /// 位索引按行优先计算：idx = v * 16 + u，其中 u 为横向、v 为纵向。
+    /// </summary>
+    struct FaceMask {
+        uint64_t bits[4];///< 可见位，1 表示该微元仍然可见
+
+        /// <summary>构造时把所有微元都置为可见。</summary>
+        FaceMask() { bits[0] = bits[1] = bits[2] = bits[3] = 0xFFFFFFFFFFFFFFFFULL; }
+
+        /// <summary>判断掩码中是否已经没有任何可见微元。</summary>
+        /// <returns>全部微元都被剔除时返回 true。</returns>
+        bool is_empty() const { return (bits[0] | bits[1] | bits[2] | bits[3]) == 0; }
+
+        /// <summary>
+        /// 剔除一个矩形区域（支持跨越 uint64_t 边界），用于把被遮挡的微元置为不可见。
+        /// </summary>
+        /// <param name="u">矩形起始横向坐标（会被裁剪到 0~16）</param>
+        /// <param name="v">矩形起始纵向坐标（会被裁剪到 0~16）</param>
+        /// <param name="w">矩形宽度，必须为正</param>
+        /// <param name="h">矩形高度，必须为正</param>
+        void cull_rect(int u, int v, int w, int h) {
+            // 先裁剪到 16x16 边界内，避免越界写位
+            if (u < 0) { w += u; u = 0; }
+            if (v < 0) { h += v; v = 0; }
+            if (u + w > 16) w = 16 - u;
+            if (v + h > 16) h = 16 - v;
+            if (w <= 0 || h <= 0) return;
+
+            for (int y = v; y < v + h; ++y) {
+                int idx_start = y * 16 + u;
+                int word_start = idx_start / 64;
+                int bit_start = idx_start % 64;
+                int word_end = (idx_start + w - 1) / 64;
+                int bit_end = (idx_start + w - 1) % 64;
+
+                if (word_start == word_end) {
+                    // 整段落在同一个 uint64_t 内，一次掩码即可
+                    uint64_t m = ((1ULL << w) - 1) << bit_start;
+                    bits[word_start] &= ~m;
+                } else {
+                    // 跨越字边界：分别处理首段、中间整字、尾段
+                    uint64_t m1 = ((1ULL << (64 - bit_start)) - 1) << bit_start;
+                    bits[word_start] &= ~m1;
+                    for (int i = word_start + 1; i < word_end; ++i) bits[i] = 0;
+                    uint64_t m2 = (1ULL << (bit_end + 1)) - 1;
+                    bits[word_end] &= ~m2;
+                }
+            }
+        }
+    };
+    // 最大支持的 Box 数量（楼梯、半砖最多拆2个，留余量）
+    static constexpr int MAX_BOXES_PER_BLOCK=4;
+
+    // 固定大小的 Box 列表，避免 vector 动态分配
+    struct BoxList {
+        Box boxes[MAX_BOXES_PER_BLOCK];
+        uint8_t count=0;
+    };
+
+    // 懒加载缓存表 (Key 为 BlockType << 8 | sv)
+    mutable unordered_map<uint32_t,BoxList> boxes_cache;
+
+    // 核心生成逻辑（仅当缓存未命中时调用一次）
+    BoxList generate_boxes(BlockType type,uint8_t sv) const {
+        BoxList list;
+        switch(type) {
+        case BlockType::cube:
+            list.count=1;
+            list.boxes[0]={{0,0,0},{16,16,16}};
+            break;
+        case BlockType::smooth_stone_slab:
+        case BlockType::polished_andesite_slab:
+        case BlockType::polished_diorite_slab:
+            list.count=1;
+            list.boxes[0]=(sv==0)?Box{{0,0,0},{16,8,16}}:Box{{0,8,0},{16,16,16}};
+            break;
+        case BlockType::stairs:
+        case BlockType::polished_andesite_stairs:
+        case BlockType::granite_stairs: {
+            list.count=2;
+            list.boxes[0]={{0,0,0},{16,8,16}}; // 底座
+            int dir=sv&0x03;
+            switch(dir) {
+            case 0: list.boxes[1]={{0,8,0},{16,16,8}}; break;
+            case 1: list.boxes[1]={{0,8,8},{16,16,16}}; break;
+            case 2: list.boxes[1]={{0,8,0},{8,16,16}}; break;
+            case 3: list.boxes[1]={{8,8,0},{16,16,16}}; break;
+            default: list.boxes[1]={{0,8,0},{16,16,8}}; break;
+            }
+            break;
+        }
+        default:
+            // 兜底：未知方块按完整方块处理
+            list.count=1;
+            list.boxes[0]={{0,0,0},{16,16,16}};
+            break;
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 将一个方块按其特殊值拆解为若干 Box（方块内部坐标 0~16）。
+    /// </summary>
+    /// <param name="type">方块类型</param>
+    /// <param name="sv">方块特殊值，楼梯用低 2 位表示朝向</param>
+    /// <returns>覆盖该方块实体的 Box 列表。</returns>
+    const BoxList& get_boxes(BlockType type,uint8_t sv) const {
+        uint32_t key=(uint32_t(type)<<8)|sv;
+        auto it=boxes_cache.find(key);
+        if(it!=boxes_cache.end()) {
+            return it->second;
+        }
+        // 未命中，生成并存入缓存
+        auto res=boxes_cache.emplace(key,generate_boxes(type,sv));
+        return res.first->second;
+    }
+
+    /// <summary>
+    /// 用一个遮挡 Box 去剔除当前面的掩码，只在该 Box 与当前面共面时生效。
+    /// </summary>
+    /// <param name="mask">当前面的可见性掩码，会被原地修改</param>
+    /// <param name="face">当前面朝向</param>
+    /// <param name="current_box">当前面所属的 Box</param>
+    /// <param name="ob">可能造成遮挡的 Box</param>
+    void cull_face_with_box(FaceMask& mask, Facing face, const Box& current_box, const Box& ob) {
+        switch (face) {
+            case Facing::Up:
+                if (ob.max.y == current_box.max.y) {
+                    mask.cull_rect(ob.min.x, ob.min.z, ob.max.x - ob.min.x, ob.max.z - ob.min.z);
+                }
+                break;
+            case Facing::Down:
+                if (ob.min.y == current_box.min.y) {
+                    mask.cull_rect(ob.min.x, ob.min.z, ob.max.x - ob.min.x, ob.max.z - ob.min.z);
+                }
+                break;
+            case Facing::East:
+                if (ob.max.x == current_box.max.x) {
+                    mask.cull_rect(ob.min.z, ob.min.y, ob.max.z - ob.min.z, ob.max.y - ob.min.y);
+                }
+                break;
+            case Facing::West:
+                if (ob.min.x == current_box.min.x) {
+                    mask.cull_rect(ob.min.z, ob.min.y, ob.max.z - ob.min.z, ob.max.y - ob.min.y);
+                }
+                break;
+            case Facing::South:
+                if (ob.max.z == current_box.max.z) {
+                    mask.cull_rect(ob.min.x, ob.min.y, ob.max.x - ob.min.x, ob.max.y - ob.min.y);
+                }
+                break;
+            case Facing::North:
+                if (ob.min.z == current_box.min.z) {
+                    mask.cull_rect(ob.min.x, ob.min.y, ob.max.x - ob.min.x, ob.max.y - ob.min.y);
+                }
+                break;
+        }
+    }
+
+    /// <summary>
+    /// 从掩码中按行提取连续可见的微元，生成 GPUFace 并放入指定桶中。
+    /// </summary>
+    /// <param name="mask">该面的可见性掩码</param>
+    /// <param name="box">当前面所属的 Box（用于取面所在的平面坐标）</param>
+    /// <param name="x">方块在区块内的 x 坐标（0~15）</param>
+    /// <param name="y">方块在区块内的 y 坐标（0~127，含 Ydelta 偏移）</param>
+    /// <param name="z">方块在区块内的 z 坐标（0~15）</param>
+    /// <param name="block">方块及其特殊值</param>
+    /// <param name="face">面朝向</param>
+    /// <param name="bucket">输出桶，新生成的 GPUFace 会追加到末尾</param>
+    /// <param name="chunk_coord">区块坐标</param>
+    void extract_spans_to_bucket(const FaceMask& mask, const Box& box, int x, int y, int z, Block block, Facing face, vector<GPUFace>& bucket, ivec2 chunk_coord) {
+        for (int v = 0; v < 16; ++v) {
+            int u = 0;
+            while (u < 16) {
+                int idx = v * 16 + u;
+                if (mask.bits[idx / 64] & (1ULL << (idx % 64))) {
+                    // 找到一段连续可见的横向微元
+                    int start_u = u;
+                    while (u < 16) {
+                        int check_idx = v * 16 + u;
+                        if (!(mask.bits[check_idx / 64] & (1ULL << (check_idx % 64)))) break;
+                        u++;
+                    }
+                    int w = u - start_u;
+
+                    // 直接以 GPUFace 作为中间结构，省去后续转换
+                    GPUFace f;
+                    f.id = block.type;
+                    f.sv = block.sv;
+                    f.face = face;
+                    f.delta[0] = w;
+                    f.delta[1] = 1;
+
+                    // 修正后的绝对世界坐标计算 (1/16精度)
+                    // 注意：y 是局部坐标(0~127)，实际的世界 Y 需要减去 Ydelta
+                    int32_t base_x = (chunk_coord.x * 16 + x) * 16;
+                    int32_t base_y = (y - Ydelta) * 16;
+                    int32_t base_z = (chunk_coord.y * 16 + z) * 16;
+
+                    // 不同朝向的面，其 (u, v) 分别对应不同的世界轴
+                    switch (face) {
+                        case Facing::Up:
+                        case Facing::Down:
+                            f.position[0] = base_x + start_u; f.position[1] = base_y + box.max.y; f.position[2] = base_z + v;
+                            break;
+                        case Facing::East:
+                        case Facing::West:
+                            f.position[0] = base_x + box.max.x; f.position[1] = base_y + v; f.position[2] = base_z + start_u;
+                            break;
+                        case Facing::South:
+                        case Facing::North:
+                            f.position[0] = base_x + start_u; f.position[1] = base_y + v; f.position[2] = base_z + box.max.z;
+                            break;
+                    }
+                    bucket.push_back(f);
+                } else {
+                    u++;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 对同一朝向的面做 2D 贪心合并，合并结果直接留在传入的 GPUFace 列表中。
+    /// </summary>
+    /// <param name="faces">待合并的面列表，合并时会原地把被吞并的面 delta[0] 置 0</param>
+    /// <param name="face_dir">这批面的朝向</param>
+    /// <param name="result">渲染桶数组：0=不透明，1=透明，2=实例方块</param>
+    void greedy_merge(vector<GPUFace>& faces, Facing face_dir, array<vector<GPUFace>, 3>& result) {
+        if (faces.empty()) return;
+
+        // 根据朝向确定 u/v 轴索引，p_idx 为平面法线轴
+        int u_idx = 0, v_idx = 2;
+        if (face_dir == Facing::North || face_dir == Facing::South) { u_idx = 0; v_idx = 1; }
+        else if (face_dir == Facing::West || face_dir == Facing::East) { u_idx = 2; v_idx = 1; }
+        int p_idx = 3 - u_idx - v_idx; // 平面的法线轴
+
+        // 用索引排序而不是排序面本身，避免大对象搬移
+        vector<uint32_t> indices(faces.size());
+        iota(indices.begin(), indices.end(), 0);
+
+        sort(indices.begin(), indices.end(), [&](uint32_t a, uint32_t b) {
+            if (faces[a].position[p_idx] != faces[b].position[p_idx]) return faces[a].position[p_idx] < faces[b].position[p_idx];
+            if (faces[a].position[v_idx] != faces[b].position[v_idx]) return faces[a].position[v_idx] < faces[b].position[v_idx];
+            if (faces[a].position[u_idx] != faces[b].position[u_idx]) return faces[a].position[u_idx] < faces[b].position[u_idx];
+            return faces[a].id < faces[b].id;
+        });
+
+        // 横向合并：同一行内首尾相接的面
+        for (size_t i = 0; i < indices.size(); ++i) {
+            auto& f1 = faces[indices[i]];
+            if (f1.delta[0] == 0) continue;
+            for (size_t j = i + 1; j < indices.size(); ++j) {
+                auto& f2 = faces[indices[j]];
+                if (f2.delta[0] == 0) continue;
+                if (f1.position[p_idx] == f2.position[p_idx] && f1.position[v_idx] == f2.position[v_idx] &&
+                    f1.id == f2.id && f1.sv == f2.sv &&
+                    f1.position[u_idx] + f1.delta[0] == f2.position[u_idx]) {
+                    f1.delta[0] += f2.delta[0];
+                    f2.delta[0] = 0;
+                }
+            }
+        }
+        // 纵向合并：宽度相同且上下相邻的面
+        for (size_t i = 0; i < indices.size(); ++i) {
+            auto& f1 = faces[indices[i]];
+            if (f1.delta[0] == 0) continue;
+            for (size_t j = i + 1; j < indices.size(); ++j) {
+                auto& f2 = faces[indices[j]];
+                if (f2.delta[0] == 0) continue;
+                if (f1.position[p_idx] == f2.position[p_idx] && f1.position[u_idx] == f2.position[u_idx] &&
+                    f1.delta[0] == f2.delta[0] && f1.id == f2.id && f1.sv == f2.sv &&
+                    f1.position[v_idx] + f1.delta[1] == f2.position[v_idx]) {
+                    f1.delta[1] += f2.delta[1];
+                    f2.delta[0] = 0;
+                }
+            }
+        }
+
+        // 直接推入结果集，无需再转换成其它结构
+        for (uint32_t idx : indices) {
+            const auto& f = faces[idx];
+            if (f.delta[0] == 0) continue;
+
+            // 透明方块走透明桶，其余走不透明桶
+            if (clear_block.find(f.id) != clear_block.end()) result[1].push_back(f);
+            else result[0].push_back(f);
+        }
+    }
+
     bool calculating=0;
     ivec2 last_player_chunk,player_chunk,calculating_chunk;
     int last_dis;
@@ -1734,7 +2047,7 @@ private:
             for(int y=0; y<128; y++)
                 for(int lz=0; lz<16; lz++)
                     for(int lx=0; lx<16;) {
-                        if(resource[lx][y][lz].first==BlockType::air) {
+                        if(resource[lx][y][lz].type==BlockType::air) {
                             lx++;    //跳过空方快
                             continue;
                         }
@@ -1750,12 +2063,12 @@ private:
                             }
                         ())break;
                         //记录合并后的面
-                        GPUFace face={{int16_t(chunk.x*16+lx),int16_t(y-Ydelta),int16_t(chunk.z*16+lz)},{uint8_t(rx-lx),uint8_t(rz-lz)},resource[lx][y][lz].first,resource[lx][y][lz].second,facing};
-                        if(clear_block.find(resource[lx][y][lz].first)!=clear_block.end())result[1].push_back(face);
+                        GPUFace face={{int16_t(chunk.x*16+lx),int16_t(y-Ydelta),int16_t(chunk.z*16+lz)},{uint8_t(rx-lx),uint8_t(rz-lz)},resource[lx][y][lz].type,resource[lx][y][lz].sv,facing};
+                        if(clear_block.find(resource[lx][y][lz].type)!=clear_block.end())result[1].push_back(face);
                         else result[0].push_back(face);
                         for(int i=lx; i<=rx; i++) //将已合并的面标记为空，避免重复合并
                             for(int k=lz; k<=rz; k++)
-                                resource[i][y][k].first=BlockType::air;
+                                resource[i][y][k].type=BlockType::air;
                         lx=rx+1;//继续寻找下一个连续面
                     }
             break;
@@ -1764,7 +2077,7 @@ private:
             for(int z=0; z<16; z++)
                 for(int ly=0; ly<128; ly++)
                     for(int lx=0; lx<16;) {
-                        if(resource[lx][ly][z].first==BlockType::air) {
+                        if(resource[lx][ly][z].type==BlockType::air) {
                             lx++;    //跳过空方快
                             continue;
                         }
@@ -1779,12 +2092,12 @@ private:
                                     return 0;
                             }
                         ())break;
-                        GPUFace face={{int16_t(chunk.x*16+lx),int16_t(ly-Ydelta),int16_t(chunk.z*16+z)},{uint8_t(rx-lx),uint8_t(ry-ly)},resource[lx][ly][z].first,resource[lx][ly][z].second,facing};
-                        if(clear_block.find(resource[lx][ly][z].first)!=clear_block.end())result[1].push_back(face);
+                        GPUFace face={{int16_t(chunk.x*16+lx),int16_t(ly-Ydelta),int16_t(chunk.z*16+z)},{uint8_t(rx-lx),uint8_t(ry-ly)},resource[lx][ly][z].type,resource[lx][ly][z].sv,facing};
+                        if(clear_block.find(resource[lx][ly][z].type)!=clear_block.end())result[1].push_back(face);
                         else result[0].push_back(face);//记录合并后的面
                         for(int i=lx; i<=rx; i++) //将已合并的面标记为空，避免重复合并
                             for(int k=ly; k<=ry; k++)
-                                resource[i][k][z].first=BlockType::air;
+                                resource[i][k][z].type=BlockType::air;
                         lx=rx+1;//继续寻找下一个连续面
                     }
             break;
@@ -1793,7 +2106,7 @@ private:
             for(int x=0; x<16; x++)
                 for(int ly=0; ly<128; ly++)
                     for(int lz=0; lz<16;) {
-                        if(resource[x][ly][lz].first==BlockType::air) {
+                        if(resource[x][ly][lz].type==BlockType::air) {
                             lz++;    //跳过空方快
                             continue;
                         }
@@ -1808,12 +2121,12 @@ private:
                                     return 0;
                             }
                         ())break;
-                        GPUFace face={{int16_t(chunk.x*16+x),int16_t(ly-Ydelta),int16_t(chunk.z*16+lz)},{uint8_t(rz-lz),uint8_t(ry-ly)},resource[x][ly][lz].first,resource[x][ly][lz].second,facing};
-                        if(clear_block.find(resource[x][ly][lz].first)!=clear_block.end())result[1].push_back(face);
+                        GPUFace face={{int16_t(chunk.x*16+x),int16_t(ly-Ydelta),int16_t(chunk.z*16+lz)},{uint8_t(rz-lz),uint8_t(ry-ly)},resource[x][ly][lz].type,resource[x][ly][lz].sv,facing};
+                        if(clear_block.find(resource[x][ly][lz].type)!=clear_block.end())result[1].push_back(face);
                         else result[0].push_back(face);//记录合并后的面
                         for(int k=ly; k<=ry; k++) //将已合并的面标记为空，避免重复合并
                             for(int i=lz; i<=rz; i++)
-                                resource[x][k][i].first=BlockType::air;
+                                resource[x][k][i].type=BlockType::air;
                         lz=rz+1;//继续寻找下一个连续面
                     }
         }
@@ -1828,30 +2141,30 @@ private:
             for(int x=0; x<16; x++) //寻找未被遮挡的面并记录方块ID到faces中
                 for(int y=0; y<128; y++)
                     for(int z=0; z<16; z++){
-                        if(ck[x][y][z].first==BlockType::air)continue;
-                        if(instance_block.contains(ck[x][y][z].first)) {
+                        if(ck[x][y][z].type==BlockType::air)continue;
+                        if(instance_block.contains(ck[x][y][z].type)) {
                             if(facing==Facing::Down)
-                                result[2].push_back({int16_t(chunk.x*16+x),int16_t(y-Ydelta),int16_t(chunk.z*16+z),0,0,ck[x][y][z].first,ck[x][y][z].second,facing});
+                                result[2].push_back({int16_t(chunk.x*16+x),int16_t(y-Ydelta),int16_t(chunk.z*16+z),0,0,ck[x][y][z].type,ck[x][y][z].sv,facing});
                             continue;
                         }
                         switch(facing) {
                         case Facing::Down:
-                            if(y>0)if(!clear_block.contains(ck[x][y-1][z].first))continue;
+                            if(y>0)if(!clear_block.contains(ck[x][y-1][z].type))continue;
                             break;
                         case Facing::Up:
-                            if(y<127)if(!clear_block.contains(ck[x][y+1][z].first))continue;
+                            if(y<127)if(!clear_block.contains(ck[x][y+1][z].type))continue;
                             break;
                         case Facing::North:
-                            if(z>0)if(!clear_block.contains(ck[x][y][z-1].first))continue;
+                            if(z>0)if(!clear_block.contains(ck[x][y][z-1].type))continue;
                             break;
                         case Facing::South:
-                            if(z<15)if(!clear_block.contains(ck[x][y][z+1].first))continue;
+                            if(z<15)if(!clear_block.contains(ck[x][y][z+1].type))continue;
                             break;
                         case Facing::West:
-                            if(x>0)if(!clear_block.contains(ck[x-1][y][z].first))continue;
+                            if(x>0)if(!clear_block.contains(ck[x-1][y][z].type))continue;
                             break;
                         case Facing::East:
-                            if(x<15)if(!clear_block.contains(ck[x+1][y][z].first))continue;
+                            if(x<15)if(!clear_block.contains(ck[x+1][y][z].type))continue;
                             break;
                         }
                         faces[x][y][z]=ck[x][y][z];//未被遮挡
@@ -2022,9 +2335,9 @@ inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
 
         //更新方块露天数据
         auto& op=open_air[name][x&15][z&15];
-        if(block.first==BlockType::air){
+        if(block.type==BlockType::air){
             int lowest=y-1+Ydelta;
-            while(lowest>=0&&chunk[name][x&15][lowest][z&15].first==BlockType::air)
+            while(lowest>=0&&chunk[name][x&15][lowest][z&15].type==BlockType::air)
                 lowest--;
             if(lowest<0)op=nullopt;
             else op=lowest;
@@ -2075,7 +2388,7 @@ optional<ivec3>point_block(vec3 pos,vec3 direct,bool set=0,bool safe_set=1) {
             if(is_int(XYZ[i])&&direct[i]<0)XYZ[i]--;
             if(k==5)safe[i]=XYZ[i];
         }
-        if(chunks(floor(XYZ[0]),floor(XYZ[1]),floor(XYZ[2])).first!=BlockType::air) {//不是空方块
+        if(chunks(floor(XYZ[0]),floor(XYZ[1]),floor(XYZ[2])).type!=BlockType::air) {//不是空方块
             if(set)//如果是放置模式，就要往回一格到最后一个空方块
                 for(int i=0; i<=2; i++) {
                     xyz[i]-=dis*direct[i];
@@ -2096,7 +2409,7 @@ static bool contact(vec3 pos,Facing facing) {
         for(int i=0; i<4; i++){
             if(i%2&&is_int(pos.x+0.3))continue;//贴墙不算接触进墙
             if(i/2&&is_int(pos.y+player_height))continue;
-            if(chunks(vec3(pos.x+((i%2)?0.3:-0.3),pos.y+(i/2)*player_height,pos.z+(facing==Facing::South?0.3:-0.3))).first!=BlockType::air)
+            if(chunks(vec3(pos.x+((i%2)?0.3:-0.3),pos.y+(i/2)*player_height,pos.z+(facing==Facing::South?0.3:-0.3))).type!=BlockType::air)
                 return 1;
         }
         return 0;
@@ -2105,7 +2418,7 @@ static bool contact(vec3 pos,Facing facing) {
         for(int i=0; i<4; i++){
             if(i%2&&is_int(pos.z+0.3))continue;
             if(i/2&&is_int(pos.y+player_height))continue;
-            if(chunks(vec3(pos.x+(facing==Facing::East?0.3:-0.3),pos.y+(i/2)*player_height,pos.z+((i%2)?0.3:-0.3))).first!=BlockType::air)
+            if(chunks(vec3(pos.x+(facing==Facing::East?0.3:-0.3),pos.y+(i/2)*player_height,pos.z+((i%2)?0.3:-0.3))).type!=BlockType::air)
                 return 1;
         }
         return 0;
@@ -2126,7 +2439,7 @@ static bool contact(vec3 pos,bool sneaking=0) {
             blocks.insert(ivec3(position));
         }
     }
-    for(const auto& i:blocks)if(chunks(i).first!=BlockType::air)return 1;
+    for(const auto& i:blocks)if(chunks(i).type!=BlockType::air)return 1;
     return 0;
 }
 int sign(float x){
@@ -2335,20 +2648,20 @@ int command_compliter(const string& content){
             for(int i=0; i<3; i++)if(end[i]<start[i])swap(end[i],start[i]);
             start.y=max(start.y,-Ydelta); end.y=min(end.y,max_Y);
             Block block; string name; int sv;
-            if(!(stream>>name))block.first=BlockType::air;
-            else if(name=="air")block.first=BlockType::air;
-            else if(name=="cube")block.first=BlockType::cube;
+            if(!(stream>>name))block.type=BlockType::air;
+            else if(name=="air")block.type=BlockType::air;
+            else if(name=="cube")block.type=BlockType::cube;
             else{
                 static unordered_map<string,BlockType>blocktypes;
                 static once_flag flag; static auto init=[](){
                     for(BlockType i=BlockType(0); i<BlockType::COUNT; i++)
                         blocktypes[to_str(i)]=i;
                 }; call_once(flag,init);
-                if(blocktypes.contains(convert_encoding(name,UTF_8,default_font)))block.first=blocktypes[convert_encoding(name,UTF_8,default_font)];
+                if(blocktypes.contains(convert_encoding(name,UTF_8,default_font)))block.type=blocktypes[convert_encoding(name,UTF_8,default_font)];
                 else throw runtime_error("不存在的方块类型");
             }
             if(!(stream>>sv))sv=0;
-            block.second=sv;
+            block.sv=sv;
             //接下来读入force参数
             bool force=0; string force_str;
             if(stream>>force_str){

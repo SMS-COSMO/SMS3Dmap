@@ -1,10 +1,8 @@
 #version 300 es
 precision mediump float;
 precision mediump int;
-//int a[4]={1,2,3,4};
 uniform mat4 MVP;
 uniform int number;//每个面的小格数量（例：普通面为1，楼梯为4）
-uniform int pad;//纹理间距
 // 实例数据（对应 GPUFace 结构）
 layout(location = 0) in ivec3 position;    // 起始坐标（整数）
 layout(location = 1) in ivec2 delta;       // 宽度和高度
@@ -12,9 +10,9 @@ layout(location = 2) in int id;             // 方块ID
 layout(location = 3) in int sv;             // 特殊值（暂不使用）
 layout(location = 4) in int face;           // 面方向
 
-flat out ivec2 TexCoord;//方块纹理坐标
+flat out int v_face;//面方向（0~5）
+flat out int v_layer;//纹理数组层（方块ID-1）
 out vec2 f_delta;
-flat out ivec2 sdelta;
 flat out int visible;
 
 int Face;
@@ -135,7 +133,7 @@ void main()
         //f_delta=vec2(u*Delta.x,(1-v)*Delta.y);
         
     }
-    TexCoord=ivec2(((id-1)*6+Face)*(16+pad*2)+pad,pad);
+    v_face=Face;
+    v_layer=id-1;
     gl_Position=MVP*vec4(Position,1.0);
-    sdelta=Delta;
 }
