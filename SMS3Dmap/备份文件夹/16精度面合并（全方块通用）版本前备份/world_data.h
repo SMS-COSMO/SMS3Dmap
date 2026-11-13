@@ -238,7 +238,7 @@ void renderFrame(bool interact=true);
 void renderFrame(bool interact){}
 #endif
 
-void Log(const string& message){
+inline void Log(const string& message){
     ofstream fout(ePath("log.txt"),ios::app);
     fout<<format("{:%Y-%m-%d %H:%M:%S} ",chrono::system_clock::now());//添加时间
     fout<<message<<endl;
@@ -262,17 +262,17 @@ public:
         return fps;
     }
 }; inline FPS_struct FPS;
-bool in_rect(ivec2 dot,ivec2 pos,int width,int height){
+inline bool in_rect(ivec2 dot,ivec2 pos,int width,int height){
     return pos.x-width/2<=dot.x&&dot.x<=pos.x+width/2
         &&pos.y-height/2<=dot.y&&dot.y<=pos.y+height/2;
 }
-bool in_rounded_rectangle(ivec2  dot,ivec2 pos,int width,int height,int r){
+inline bool in_rounded_rectangle(ivec2  dot,ivec2 pos,int width,int height,int r){
     //if(r==0)
     return in_rect(dot,pos,width,height);
 }
 //判断a是否在[left,right]区间内
 template<typename T>
-constexpr bool contains(const T& a,const T& left,const T& right){
+inline constexpr bool contains(const T& a,const T& left,const T& right){
     return left<=a&&a<=right;
 }
 
@@ -284,25 +284,26 @@ using normalize_t=conditional_t<
 
 //线性映射
 template<typename T>
-constexpr auto linear_map(double n,double l1,double r1,T l2,T r2){
+inline constexpr auto linear_map(double n,double l1,double r1,T l2,T r2){
     auto L2=normalize_t<T>(l2),R2=normalize_t<T>(r2);
     return r1==l1?L2:(n-l1)*(R2-L2)/(r1-l1)+L2;
 }
 
-int to_sign(bool y){ return y?1:-1; }
+inline int to_sign(bool y){ return y?1:-1; }
 
 enum Encoding{//编码方案
     UTF_8,GBK,UTF_16,UTF_32
 };
-string to_str(Encoding encoding){
+inline string to_str(Encoding encoding){
     switch(encoding){
     case UTF_8:return "UTF-8";
     case GBK:return "GBK";
     case UTF_16:return "UTF-16LE";
     case UTF_32:return "UTF-32LE";
+	default: throw out_of_range("不存在的编码方案");
     }
 }
-string convert_encoding(const string& input,const char* from_enc,const char* to_enc) {
+inline string convert_encoding(const string& input,const char* from_enc,const char* to_enc) {
     if(input.empty()) return {};
     if(string(from_enc)==string(to_enc))return input;
     iconv_t cd=iconv_open(to_enc,from_enc);
@@ -1809,10 +1810,6 @@ private:
     BoxList generate_boxes(BlockType type,uint8_t sv) const {
         BoxList list;
         switch(type) {
-        case BlockType::cube:
-            list.count=1;
-            list.boxes[0]={{0,0,0},{16,16,16}};
-            break;
         case BlockType::smooth_stone_slab:
         case BlockType::polished_andesite_slab:
         case BlockType::polished_diorite_slab:
@@ -1832,10 +1829,15 @@ private:
             case 3: list.boxes[1]={{8,8,0},{16,16,16}}; break;
             default: list.boxes[1]={{0,8,0},{16,16,8}}; break;
             }
+            bool turn=sv&0x04;
+            if(turn){//上下翻转
+				list.boxes[0].min.y+=8; list.boxes[0].max.y+=8;
+				list.boxes[1].min.y-=8; list.boxes[1].max.y-=8;
+            }
             break;
         }
         default:
-            // 兜底：未知方块按完整方块处理
+            // 其余方块按完整方块处理
             list.count=1;
             list.boxes[0]={{0,0,0},{16,16,16}};
             break;
@@ -1869,36 +1871,24 @@ private:
     /// <param name="ob">可能造成遮挡的 Box</param>
     void cull_face_with_box(FaceMask& mask, Facing face, const Box& current_box, const Box& ob) {
         switch (face) {
-            case Facing::Up:
-                if (ob.max.y == current_box.max.y) {
-                    mask.cull_rect(ob.min.x, ob.min.z, ob.max.x - ob.min.x, ob.max.z - ob.min.z);
-                }
-                break;
-            case Facing::Down:
-                if (ob.min.y == current_box.min.y) {
-                    mask.cull_rect(ob.min.x, ob.min.z, ob.max.x - ob.min.x, ob.max.z - ob.min.z);
-                }
-                break;
-            case Facing::East:
-                if (ob.max.x == current_box.max.x) {
-                    mask.cull_rect(ob.min.z, ob.min.y, ob.max.z - ob.min.z, ob.max.y - ob.min.y);
-                }
-                break;
-            case Facing::West:
-                if (ob.min.x == current_box.min.x) {
-                    mask.cull_rect(ob.min.z, ob.min.y, ob.max.z - ob.min.z, ob.max.y - ob.min.y);
-                }
-                break;
-            case Facing::South:
-                if (ob.max.z == current_box.max.z) {
-                    mask.cull_rect(ob.min.x, ob.min.y, ob.max.x - ob.min.x, ob.max.y - ob.min.y);
-                }
-                break;
-            case Facing::North:
-                if (ob.min.z == current_box.min.z) {
-                    mask.cull_rect(ob.min.x, ob.min.y, ob.max.x - ob.min.x, ob.max.y - ob.min.y);
-                }
-                break;
+        case Facing::Up:
+            if(ob.max.y==current_box.max.y)mask.cull_rect(ob.min.x,ob.min.z,ob.max.x-ob.min.x,ob.max.z-ob.min.z);
+            break;
+        case Facing::Down:
+            if(ob.min.y==current_box.min.y)mask.cull_rect(ob.min.x,ob.min.z,ob.max.x-ob.min.x,ob.max.z-ob.min.z);
+            break;
+        case Facing::East:
+            if(ob.max.x==current_box.max.x)mask.cull_rect(ob.min.z,ob.min.y,ob.max.z-ob.min.z,ob.max.y-ob.min.y);
+            break;
+        case Facing::West:
+            if(ob.min.x==current_box.min.x) mask.cull_rect(ob.min.z,ob.min.y,ob.max.z-ob.min.z,ob.max.y-ob.min.y);
+            break;
+        case Facing::South:
+            if(ob.max.z==current_box.max.z)mask.cull_rect(ob.min.x,ob.min.y,ob.max.x-ob.min.x,ob.max.y-ob.min.y);
+            break;
+        case Facing::North:
+            if(ob.min.z==current_box.min.z)mask.cull_rect(ob.min.x,ob.min.y,ob.max.x-ob.min.x,ob.max.y-ob.min.y);
+            break;
         }
     }
 

@@ -200,7 +200,6 @@ private:
     GLuint program;// OpenGL程序对象句柄，用于管理着色器程序
     GLuint textureId;// 纹理对象ID
     GLint MVP_loc;//MVP矩阵uniform位置
-    GLint number_loc;//每个面的小格数量uniform位置
     GLint mode_loc;//渲染模式
     GLuint VAO;
     GLuint VBO=0;
@@ -347,7 +346,6 @@ public:
         CreateProgram(program,"3DFace.vert","3DFace.frag");
         // 获取uniform位置
         MVP_loc=GetUniformLocation(program,"MVP");
-        number_loc=GetUniformLocation(program,"number");
         mode_loc=GetUniformLocation(program,"mode");
 
         // 加载纹理
@@ -471,7 +469,6 @@ public:
         if(!m_batchOpaque.empty()){//绘制普通方块
             glBufferData(GL_ARRAY_BUFFER,m_batchOpaque.size()*sizeof(GPUFace),
                 m_batchOpaque.data(),GL_DYNAMIC_DRAW);
-            glUniform1i(number_loc,1);
             glUniform1i(mode_loc,0);//不透明渲染模式
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchOpaque.size());
         }
@@ -479,9 +476,8 @@ public:
         if(!m_batchInstance.empty()){//绘制实例方块
             glBufferData(GL_ARRAY_BUFFER,m_batchInstance.size()*sizeof(GPUFace),
                 m_batchInstance.data(),GL_DYNAMIC_DRAW);
-            glUniform1i(number_loc,4);
             glUniform1i(mode_loc,0);
-            glDrawArraysInstanced(GL_TRIANGLES,0,144,m_batchInstance.size());
+            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchInstance.size());
         }
 
         glDepthMask(GL_FALSE);
@@ -489,7 +485,6 @@ public:
         if(!m_batchTransparent.empty()){
             glBufferData(GL_ARRAY_BUFFER,m_batchTransparent.size()*sizeof(GPUFace),
                 m_batchTransparent.data(),GL_DYNAMIC_DRAW);
-            glUniform1i(number_loc,1);
             glUniform1i(mode_loc,1);//透明渲染模式
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchTransparent.size());
         }
@@ -2287,7 +2282,7 @@ public:
                 end_text_input(false);
                 bool cmd=true;
                 try{ cmd=command_compliter(stage.world.chat_text.read()); }
-                catch(const runtime_error& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
+                catch(const exception& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
                 if(!cmd)stage.world.message.set("目前不支持聊天，只支持部分指令，同MC，但省略target参数","提示",{Config::confirm});
                 stage.world.chat_text.write("");
             }
@@ -2784,6 +2779,30 @@ public:
                 default:selecting=0;break;//空闲中
                 }
 #endif
+            }
+			else if(selecting==3){//读取完成，等待获取插入位置（开头/末尾）。目前未完成，该分支不会被执行
+                auto selection=stage.settings.selection.get();
+				if(selection){
+					switch(*selection){
+					case 0:{//插入到开头
+						vector<Location> new_locations_copy=data.new_locations;
+						//locations.insert(locations.begin(),new_locations_copy.begin(),new_locations_copy.end());
+						locations.save();
+						stage.settings.message.set("已成功新导入"+i_s(new_locations_copy.size())+"个点位！","提示",{Config::confirm});
+						break;
+					}
+					case 1:{//插入到末尾
+						vector<Location> new_locations_copy=data.new_locations;
+						//locations.insert(locations.end(),new_locations_copy.begin(),new_locations_copy.end());
+						locations.save();
+						stage.settings.message.set("已成功新导入"+i_s(new_locations_copy.size())+"个点位！","提示",{Config::confirm});
+						break;
+					}
+					}
+					selecting=0;
+				}
+				//stage.settings.message.set("已成功新导入"+i_s(locations.size())+"个点位！","提示",{Config::confirm});
+				//selecting=0;
             }
         },[&](lloc_struct& data,ivec2 pos){
             return in_rounded_rectangle(pos,data.center,data.dx,data.dy,pad);

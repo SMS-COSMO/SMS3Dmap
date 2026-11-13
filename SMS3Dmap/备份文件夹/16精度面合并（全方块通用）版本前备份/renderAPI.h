@@ -2287,7 +2287,7 @@ public:
                 end_text_input(false);
                 bool cmd=true;
                 try{ cmd=command_compliter(stage.world.chat_text.read()); }
-                catch(const runtime_error& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
+                catch(const exception& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
                 if(!cmd)stage.world.message.set("目前不支持聊天，只支持部分指令，同MC，但省略target参数","提示",{Config::confirm});
                 stage.world.chat_text.write("");
             }
@@ -2784,6 +2784,30 @@ public:
                 default:selecting=0;break;//空闲中
                 }
 #endif
+            }
+			else if(selecting==3){//读取完成，等待获取插入位置（开头/末尾）。目前未完成，该分支不会被执行
+                auto selection=stage.settings.selection.get();
+				if(selection){
+					switch(*selection){
+					case 0:{//插入到开头
+						vector<Location> new_locations_copy=data.new_locations;
+						//locations.insert(locations.begin(),new_locations_copy.begin(),new_locations_copy.end());
+						locations.save();
+						stage.settings.message.set("已成功新导入"+i_s(new_locations_copy.size())+"个点位！","提示",{Config::confirm});
+						break;
+					}
+					case 1:{//插入到末尾
+						vector<Location> new_locations_copy=data.new_locations;
+						//locations.insert(locations.end(),new_locations_copy.begin(),new_locations_copy.end());
+						locations.save();
+						stage.settings.message.set("已成功新导入"+i_s(new_locations_copy.size())+"个点位！","提示",{Config::confirm});
+						break;
+					}
+					}
+					selecting=0;
+				}
+				//stage.settings.message.set("已成功新导入"+i_s(locations.size())+"个点位！","提示",{Config::confirm});
+				//selecting=0;
             }
         },[&](lloc_struct& data,ivec2 pos){
             return in_rounded_rectangle(pos,data.center,data.dx,data.dy,pad);

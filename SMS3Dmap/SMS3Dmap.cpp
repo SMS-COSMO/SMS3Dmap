@@ -147,7 +147,7 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
             if(wParam==VK_RETURN) {// 提交输入：获取文本，退出输入模式
                 if(stage.page==Page::world){
                     try{ command_compliter(*content); }
-                    catch(const runtime_error& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
+                    catch(const exception& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
                 }
                 end_text_input(stage.page==Page::world);
                 return 0;
