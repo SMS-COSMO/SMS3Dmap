@@ -1,22 +1,22 @@
 {
     "direction": [
-        0.0009973041014745831,
-        -0.9984942674636841,
-        -0.05484717711806297
+        0.1145147830247879,
+        -0.16507387161254883,
+        -0.9796106815338135
     ],
     "first_run": 0,
     "mode": 2,
     "position": [
-        288.2459716796875,
-        130.74017333984375,
-        169.13363647460938
+        289.0,
+        -46.496707916259766,
+        268.0
     ],
     "settings": {
         "Chinese_numerical_mapping": true,
         "allow_diagonal_movement": true,
         "huge_open_air_weight": 2,
         "navigation_mode": 0,
-        "render_distance_mode": 1,
+        "render_distance_mode": 0,
         "sneak_to_floor": false
     },
     "version": "0.3.5.2"

@@ -3197,6 +3197,13 @@ void mouse_control(){
 /// </summary>
 void Draw(bool interact=true){
     try{
+        //计时，每隔1秒save一次：
+        static auto last_save=chrono::steady_clock::now();
+        if(chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now()-last_save).count()>=1) {
+            user_data.save();
+            last_save=chrono::steady_clock::now();
+        }
+
         tr.frame_begin();//每帧开始集成异步完成的字形
         if(stage.page==Page::world)
             glClearColor(0.941,1,1,1);  // 设置清屏颜色为极浅天蓝色|城市常见：(0.839f,0.882f,0.914f,1.0f)
