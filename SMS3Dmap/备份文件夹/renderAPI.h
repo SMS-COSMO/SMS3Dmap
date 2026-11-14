@@ -200,7 +200,6 @@ private:
     GLuint program;// OpenGL程序对象句柄，用于管理着色器程序
     GLuint textureId;// 纹理对象ID
     GLint MVP_loc;//MVP矩阵uniform位置
-    GLint number_loc;//每个面的小格数量uniform位置
     GLint mode_loc;//渲染模式
     GLuint VAO;
     GLuint VBO=0;
@@ -347,7 +346,6 @@ public:
         CreateProgram(program,"3DFace.vert","3DFace.frag");
         // 获取uniform位置
         MVP_loc=GetUniformLocation(program,"MVP");
-        number_loc=GetUniformLocation(program,"number");
         mode_loc=GetUniformLocation(program,"mode");
 
         // 加载纹理
@@ -362,8 +360,8 @@ public:
         glBindVertexArray(VAO);
         glBindBuffer(GL_ARRAY_BUFFER,VBO);
 
-        VertexAttribIPointer(0,3,GL_SHORT,sizeof(GPUFace),offsetof(GPUFace,position));
-        VertexAttribIPointer(1,2,GL_UNSIGNED_BYTE,sizeof(GPUFace),offsetof(GPUFace,delta));
+        VertexAttribIPointer(0,3,GL_INT,sizeof(GPUFace),offsetof(GPUFace,position));
+        VertexAttribIPointer(1,2,GL_UNSIGNED_SHORT,sizeof(GPUFace),offsetof(GPUFace,delta));
         VertexAttribIPointer(2,1,GL_UNSIGNED_SHORT,sizeof(GPUFace),offsetof(GPUFace,id));
         VertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,sizeof(GPUFace),offsetof(GPUFace,sv));
         VertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,sizeof(GPUFace),offsetof(GPUFace,face));
@@ -471,7 +469,6 @@ public:
         if(!m_batchOpaque.empty()){//绘制普通方块
             glBufferData(GL_ARRAY_BUFFER,m_batchOpaque.size()*sizeof(GPUFace),
                 m_batchOpaque.data(),GL_DYNAMIC_DRAW);
-            glUniform1i(number_loc,1);
             glUniform1i(mode_loc,0);//不透明渲染模式
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchOpaque.size());
         }
@@ -479,9 +476,8 @@ public:
         if(!m_batchInstance.empty()){//绘制实例方块
             glBufferData(GL_ARRAY_BUFFER,m_batchInstance.size()*sizeof(GPUFace),
                 m_batchInstance.data(),GL_DYNAMIC_DRAW);
-            glUniform1i(number_loc,4);
             glUniform1i(mode_loc,0);
-            glDrawArraysInstanced(GL_TRIANGLES,0,144,m_batchInstance.size());
+            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchInstance.size());
         }
 
         glDepthMask(GL_FALSE);
@@ -489,7 +485,6 @@ public:
         if(!m_batchTransparent.empty()){
             glBufferData(GL_ARRAY_BUFFER,m_batchTransparent.size()*sizeof(GPUFace),
                 m_batchTransparent.data(),GL_DYNAMIC_DRAW);
-            glUniform1i(number_loc,1);
             glUniform1i(mode_loc,1);//透明渲染模式
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchTransparent.size());
         }
@@ -2135,7 +2130,7 @@ public:
 				}
                 else{
                     auto block=point_block(player.position+vec3{0,sight_height,0},player.direction);
-                    if(block)information=to_str(chunks(block->x,block->y,block->z).first);
+                    if(block)information=to_str(chunks(block->x,block->y,block->z).type);
                 }
                 if(!information.empty()){
                     int width=get_2Dtext_width(information,height);
@@ -2287,7 +2282,7 @@ public:
                 end_text_input(false);
                 bool cmd=true;
                 try{ cmd=command_compliter(stage.world.chat_text.read()); }
-                catch(const runtime_error& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
+                catch(const exception& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
                 if(!cmd)stage.world.message.set("目前不支持聊天，只支持部分指令，同MC，但省略target参数","提示",{Config::confirm});
                 stage.world.chat_text.write("");
             }
@@ -2785,6 +2780,30 @@ public:
                 }
 #endif
             }
+			else if(selecting==3){//读取完成，等待获取插入位置（开头/末尾）。目前未完成，该分支不会被执行
+                auto selection=stage.settings.selection.get();
+				if(selection){
+					switch(*selection){
+					case 0:{//插入到开头
+						vector<Location> new_locations_copy=data.new_locations;
+						//locations.insert(locations.begin(),new_locations_copy.begin(),new_locations_copy.end());
+						locations.save();
+						stage.settings.message.set("已成功新导入"+i_s(new_locations_copy.size())+"个点位！","提示",{Config::confirm});
+						break;
+					}
+					case 1:{//插入到末尾
+						vector<Location> new_locations_copy=data.new_locations;
+						//locations.insert(locations.end(),new_locations_copy.begin(),new_locations_copy.end());
+						locations.save();
+						stage.settings.message.set("已成功新导入"+i_s(new_locations_copy.size())+"个点位！","提示",{Config::confirm});
+						break;
+					}
+					}
+					selecting=0;
+				}
+				//stage.settings.message.set("已成功新导入"+i_s(locations.size())+"个点位！","提示",{Config::confirm});
+				//selecting=0;
+            }
         },[&](lloc_struct& data,ivec2 pos){
             return in_rounded_rectangle(pos,data.center,data.dx,data.dy,pad);
         },[&](lloc_struct& data){
@@ -3178,6 +3197,13 @@ void mouse_control(){
 /// </summary>
 void Draw(bool interact=true){
     try{
+        //计时，每隔1秒save一次：
+        static auto last_save=chrono::steady_clock::now();
+        if(chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now()-last_save).count()>=1) {
+            user_data.save();
+            last_save=chrono::steady_clock::now();
+        }
+
         tr.frame_begin();//每帧开始集成异步完成的字形
         if(stage.page==Page::world)
             glClearColor(0.941,1,1,1);  // 设置清屏颜色为极浅天蓝色|城市常见：(0.839f,0.882f,0.914f,1.0f)
@@ -3252,12 +3278,9 @@ void Draw(bool interact=true){
 
 
 
-            /*//绘制测试文本
-			draw(Primitive::text_2D,{0,0},"测试文本",30,{0,0,0,1},0,default_font);
-            //在测试文本上下边缘绘制水平线
-			int text_width=get_2Dtext_width("测试文本",30);
-			draw(Primitive::lines_2D,{{-text_width/2,15},{text_width/2,15}},vec4{1,0,0,1});
-            draw(Primitive::lines_2D,{{-text_width/2,-15},{text_width/2,-15}},vec4{1,0,0,1});*/
+            /*
+			Block now=chunks(ivec3(player.position));
+            cout<<to_str(now.type)<<'|'<<int(now.sv)<<'|'<<endl;*/
         }
         else if(stage.page==Page::search){
             try{

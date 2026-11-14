@@ -2438,7 +2438,7 @@ public:
                 }
             }
             if(k<0){//此时k==-1，表示“添加点位”框
-                locations.add_to_head({"无编号","新建点位"});
+                locations.add_to_head(Location{"无编号","新建点位"});
                 stage.search.roll_y+=data.indual_height;//营造视觉上新插入的点位替换原来的“添加点位”框的效果
                 change_text.write(locations[0].id);//此时locations[0].id应为空，这里为了明确意思不写""
                 start_text_input(change_text.get());
@@ -2688,18 +2688,31 @@ public:
                     stream<<convert_encoding(oss.str(),encoding,UTF_8);// 将整个文件内容转换编码后复制到输出流
                 }
             };
-            static auto stream_to_locations=[](stringstream& stream){
-                //将点位从纯文本转换到Location
-                new_locations=read_locations_from_stream(stream);
-
+            static auto stream_to_new_locations=[&](stringstream& stream){
+                //将点位从纯文本转换到Location，先只做解析与去重，真正写入列表延后到用户选择插入位置后进行
+                auto new_loc=read_locations_from_stream(stream);
+                if(new_loc.empty()){
+                    stage.settings.message.set("未识别到有效点位！","错误",{Config::error,Config::confirm});
+                    selecting=0;return;
+                }
+                
                 //添加点位，去重
                 auto src_set=locations.get_src_set();
-                for(const auto& loc:new_locations)
-                    if(src_set.insert(loc).second)   // insert 返回 {iterator, bool}，true 表示原本不存在
-                        locations.push_back(loc);
-
-                locations.save();
-                //locations.clear_search();
+                new_locations.clear();new_locations.reserve(new_loc.size());
+                for(const auto& loc:new_loc)
+                	 if(src_set.insert(loc).second)   // insert 返回 {iterator, bool}，true 表示原本不存在
+                    	new_locations.push_back(loc);
+                if(new_locations.empty()){
+                    stage.settings.message.set("新点位全部包含于现有点位中，无需添加","提示",{Config::confirm});
+                    selecting=0;return;
+                }
+                
+                string hint="已识别到"+i_s(new_loc.size());
+                if(new_loc.size()==new_locations.size())hint+="个新点位。\n";
+                else hint+="个点位，其中"+i_s(new_locations.size())+"个为新点位。\n";
+                hint+="请选择将新点位添加到原有点位列表的位置";
+                stage.settings.selection.set({"添加至顶部","添加至底部"},hint);
+                selecting=3;
             };
             if(selecting==1){
                 auto selection=stage.settings.selection.get();
@@ -2726,10 +2739,8 @@ public:
                             stage.settings.message.set("剪切板为空","！",{Config::error,Config::confirm});
                             selecting=0;break;
                         }
-                        size_t old_size=locations.size();
-                        stream_to_locations(locations_stream);
-                        stage.settings.message.set("已成功从剪切板新导入"+i_s(locations.size()-old_size)+"个点位！","提示",{Config::confirm});
-                        selecting=0;break;
+                        stream_to_new_locations(locations_stream);
+                        break;
                     }
                     case 1:{//从本地导入
 #ifdef _WIN32
@@ -2741,10 +2752,8 @@ public:
                         }
                         stringstream locations_stream;
                         read_files(locations_stream,paths);
-                        size_t old_size=locations.size();
-                        stream_to_locations(locations_stream);
-                        stage.settings.message.set("已成功新导入"+i_s(locations.size()-old_size)+"个点位！","提示",{Config::confirm});
-                        selecting=0;break;
+                        stream_to_new_locations(locations_stream);
+                        break;
 #elif defined(__ANDROID__)
                         importFile();
                         selecting=2;break;
@@ -2760,15 +2769,11 @@ public:
                 case 1:break;//正在选择中
                 case 2:{//选择完成
                     string path;paths.clear();
-                    while(!(path=callAndroid<string>("getLastImportedPath")).empty()){
-                        paths.push_back(path);
-                    }
+                    while(!(path=callAndroid<string>("getLastImportedPath")).empty())paths.push_back(path);
                     stringstream locations_stream;read_files(locations_stream,paths);
-                    size_t old_size=locations.size();stream_to_locations(locations_stream);
-
-                    stage.settings.message.set("已成功读取"+i_s(paths.size())+"个文件，新导入"+i_s(locations.size()-old_size)+"个点位！","提示",{Config::confirm,Config::consistent});
-                    stage.settings.message.set_consistent_time(2);
-                    selecting=0;
+                    stage.settings.message.set("已成功读取"+i_s(paths.size())+"个文件","提示",{Config::confirm,Config::consistent});
+                    stage.settings.message.set_consistent_time(0.2);
+                    stream_to_new_locations(locations_stream);
                     break;
                 }
                 case 3:{//已取消或失败
@@ -2780,29 +2785,18 @@ public:
                 }
 #endif
             }
-			else if(selecting==3){//读取完成，等待获取插入位置（开头/末尾）。目前未完成，该分支不会被执行
+            else if(selecting==3){//预处理完成，等待用户选择把新点位插入到列表顶部还是底部
                 auto selection=stage.settings.selection.get();
-				if(selection){
-					switch(*selection){
-					case 0:{//插入到开头
-						vector<Location> new_locations_copy=data.new_locations;
-						//locations.insert(locations.begin(),new_locations_copy.begin(),new_locations_copy.end());
-						locations.save();
-						stage.settings.message.set("已成功新导入"+i_s(new_locations_copy.size())+"个点位！","提示",{Config::confirm});
-						break;
-					}
-					case 1:{//插入到末尾
-						vector<Location> new_locations_copy=data.new_locations;
-						//locations.insert(locations.end(),new_locations_copy.begin(),new_locations_copy.end());
-						locations.save();
-						stage.settings.message.set("已成功新导入"+i_s(new_locations_copy.size())+"个点位！","提示",{Config::confirm});
-						break;
-					}
-					}
-					selecting=0;
-				}
-				//stage.settings.message.set("已成功新导入"+i_s(locations.size())+"个点位！","提示",{Config::confirm});
-				//selecting=0;
+                if(selection){
+                    //Selection_Box 返回的是选项下标（0 起），0 对应“添加至顶部”，1 对应“添加至底部”
+                    switch(*selection){
+                        case 0:locations.add_to_head(new_locations);break;
+                        case 1:locations.push_back(new_locations);break;
+                    }
+                    locations.save();
+                    stage.settings.message.set("已成功新导入"+i_s(new_locations.size())+"个点位！","提示",{Config::confirm});
+                    selecting=0;
+                }
             }
         },[&](lloc_struct& data,ivec2 pos){
             return in_rounded_rectangle(pos,data.center,data.dx,data.dy,pad);
@@ -3132,6 +3126,7 @@ inline void Selection_Box::Draw(){
         max_height-=pad+height/2;
         if(i<selections.size()-1)draw(Primitive::lines_2D,{{-window_width/2,max_height},{window_width/2,max_height}});
     }
+    box.draw();//绘制可选的说明提示框，让用户知道本次选择的目的
 }
 
 #endif
@@ -3278,12 +3273,9 @@ void Draw(bool interact=true){
 
 
 
-            /*//绘制测试文本
-			draw(Primitive::text_2D,{0,0},"测试文本",30,{0,0,0,1},0,default_font);
-            //在测试文本上下边缘绘制水平线
-			int text_width=get_2Dtext_width("测试文本",30);
-			draw(Primitive::lines_2D,{{-text_width/2,15},{text_width/2,15}},vec4{1,0,0,1});
-            draw(Primitive::lines_2D,{{-text_width/2,-15},{text_width/2,-15}},vec4{1,0,0,1});*/
+            /*
+			Block now=chunks(ivec3(player.position));
+            cout<<to_str(now.type)<<'|'<<int(now.sv)<<'|'<<endl;*/
         }
         else if(stage.page==Page::search){
             try{

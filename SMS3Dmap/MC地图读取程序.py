@@ -12,14 +12,13 @@ def fmt_time(seconds):
     if h > 0:
         return f"{h}时{m:02d}分{s:02d}秒"
     return f"{m}分{s:02d}秒"
-
-
+    
 class reader:
     @classmethod
     def Chunk(cls, x, y):
-        return r"C:\Users\图书馆\Downloads\region\r." + str(x) + "." + str(y) + ".mca"
+        return r"D:\app\Minecraft\.minecraft\versions\26.2-Fabric 0.19.3\saves\泥岗 java版-修改版\dimensions\minecraft\overworld\region\r." + str(x) + "." + str(y) + ".mca"
 
-    region = anvil.Region.from_file(r"C:\Users\图书馆\Downloads\region\r.0.0.mca")
+    region = anvil.Region.from_file(r"D:\app\Minecraft\.minecraft\versions\26.2-Fabric 0.19.3\saves\泥岗 java版-修改版\dimensions\minecraft\overworld\region\r.0.0.mca")
     regionx = 0
     regionz = 0
     chunk = anvil.Chunk.from_region(region, 0, 0)
@@ -38,7 +37,49 @@ class reader:
             cls.chunk = anvil.Chunk.from_region(cls.region, cls.chunkx % 32, cls.chunkz % 32)
         return cls.chunk.get_block(x % 16, y, z % 16)
 
-
+def get_sv(block):
+    if block.id.endswith('_slab'):
+        # 直接读取 type，如果缺失则默认为 'bottom'（原版未注明时的默认行为）
+        slab_type = str(block.properties.get('type', 'bottom'))
+        if slab_type == 'bottom':
+            return 0
+        elif slab_type == 'top':
+            return 1
+        elif slab_type == 'double':
+            return 3
+        else:
+            raise ValueError(f"未知的半砖类型: '{slab_type}'，方块: {block.id}")
+            
+    # 3. 处理楼梯
+    elif block.id.endswith('_stairs'):
+        props = block.properties
+        
+        # 如果缺少 facing 或 half，直接报错，让你看到是哪个方块出问题了
+        if 'facing' not in props or 'half' not in props:
+            raise KeyError(f"方块 {block.id} 缺少 facing 或 half 属性。实际属性: {props}")
+            
+        facing = str(props['facing'])
+        half = str(props['half'])
+        # shape 有时可能没有，使用 get 给默认值 'straight'
+        shape = str(props.get('shape', 'straight'))
+        
+        facing_map = {'north': 0, 'south': 1, 'west': 2, 'east': 3}
+        half_map = {'bottom': 0, 'top': 1}
+        shape_map = {'straight': 0, 'inner_left': 1, 'inner_right': 2, 'outer_left': 3, 'outer_right': 4}
+        
+        # 直接硬性提取，如果值不对（比如 facing 变成了奇怪的值），这里会直接抛出异常
+        try:
+            dir_val = facing_map[facing]
+            half_val = half_map[half]
+            shape_val = shape_map[shape]
+            if half_val!=0 or shape_val!=0:
+                print(f"方块 {block.id} : {half_val};{shape_val}。实际属性: {props}")
+        except KeyError as e:
+            raise KeyError(f"方块 {block.id} 包含无法识别的属性值: {e}。实际属性: {props}")
+            
+        return dir_val | (half_val << 2) | (shape_val << 3)
+    return 0
+    
 try:
     module = "read"
 
@@ -68,10 +109,11 @@ try:
                 for block_z in range(z_start, z_end):
                     for block_y in range(y_start, y_end):
                         block = reader.BlockAt(block_x, block_y, block_z)
+                        sv=get_sv(block)
                         #print(f"坐标 ({block_x}, {block_y}, {block_z}) 的方块是:", file=f)
                         #print(f"  命名空间: {block.namespace}", file=f)  # minecraft
                         #print(f"  方块ID: {block.id}", file=f)          # stone, dirt 等
-                        print(f"{block.id}", file=f)
+                        print(f"{block.id} {sv}", file=f)
                         #print(f"  完整ID: {block.namespace}:{block.id}", file=f)
                         #print(f"  方块状态: {block.properties}", file=f)  # 例如楼梯的方向、植物的生长状态等
 

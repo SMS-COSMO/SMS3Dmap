@@ -69,11 +69,12 @@ int main() {
 			for(int z=-121; z<=268; z++)
 				for(int y=-Ydelta; y<=-Ydelta+114; y++){
 					string s;
-					file>>s;//if(x==304&&y==5&&z==92)cout<<s<<endl;
-					if(s.find("_door")!=string::npos||s.find("_trapdoor")!=string::npos)chunks.write(x,y,z,{BlockType::air,0},0);//无视门与活板门，因为会阻挡导航路径
-					else if(s.find("planks")!=string::npos)chunks.write(x,y,z,{BlockType::planks,0},0);
-					else if(block_transform_map.contains(s))chunks.write(x,y,z,{block_transform_map[s],0},0);
-					else chunks.write(x,y,z,{BlockType::unknown,0},0);
+					uint8_t sv; int SV;//使用整数类型读取sv，避免uint8_t被当作字符处理
+					file>>s>>SV; sv=static_cast<uint8_t>(SV);
+					if(s.find("_door")!=string::npos||s.find("_trapdoor")!=string::npos)chunks.write(x,y,z,{BlockType::air,sv},0);//无视门与活板门，因为会阻挡导航路径
+					else if(s.find("planks")!=string::npos)chunks.write(x,y,z,{BlockType::planks,sv},0);
+					else if(block_transform_map.contains(s))chunks.write(x,y,z,{block_transform_map[s],sv},0);
+					else chunks.write(x,y,z,{BlockType::unknown,sv},0);
 					//if(x==304&&y==5&&z==92)cout<<to_str(chunks(x,y,z).first)<<endl;
 				}
 			//if((x+1)%16==0)chunks.save();

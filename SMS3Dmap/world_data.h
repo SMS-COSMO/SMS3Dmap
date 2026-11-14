@@ -573,6 +573,15 @@ public:
     void set(string message,string title="提示",const unordered_set<Config>& config={},Encoding message_CE=default_font,Encoding title_CE=default_font);
     void draw();
     Message_Box(){}
+    /// <summary>
+    /// 判断点击位置是否落在消息框范围内
+    /// </summary>
+    /// <param name="pos">待检测的点击位置</param>
+    /// <returns>位于消息框矩形内返回 true</returns>
+    bool in(ivec2 pos=player.ms[0].this_pos){
+        return contains(pos.x,-width/2,width/2)
+        	&&contains(pos.y,-height/2,height/2);
+    }
     bool interact(ivec2 pos=player.ms[0].this_pos){
         if(config.contains(Config::confirm)||config.contains(Config::ask)){
             bool click_confirm=in_rounded_rectangle(pos,{width/4,-height/2+pad*2+th/2},width/2-pad,th+pad*2,pad);
@@ -598,23 +607,36 @@ public:
 class Selection_Box{
 private:
     static int& pad,& height;
+    Message_Box box;//可选的说明提示框，用于在选项列表上方说明本次选择的目的
     vector<string>selections;
     optional<size_t>selection;
     int state=0;//0表示已关闭，1表示正在开启，2表示已开启，-1表示正在关闭
     int up=0;
     size_t max_up;
 public:
-    void set(const vector<string>selections,Encoding encoding=default_font){
+    /// <summary>
+    /// 设置选项列表并开启选择框
+    /// </summary>
+    /// <param name="selections">选项文本列表，按显示顺序排列</param>
+    /// <param name="hint">说明文字，非空时会在选项列表上方弹出提示框说明本次选择的目的</param>
+    /// <param name="encoding">selections 与 hint 的源编码</param>
+    void set(const vector<string>selections,string hint="",Encoding encoding=default_font){
         this->selections.clear();this->selections.reserve(selections.size());
         for(const string& i:selections)this->selections.push_back(convert_encoding(i,encoding,UTF_8));
         up=0;max_up=(height+pad*2)*selections.size();
+        if(!hint.empty())box.set(hint,"请选择",{Config::confirm},encoding);
         state=1;
     }
     void Draw();
     void interact(ivec2 pos=player.ms[0].this_pos){
+        //提示框还在等待确认时，点击只用于关掉提示框，避免误触到下方的选项
+        if(box.wait()&&box.in(pos)){
+            box.interact(pos);
+            return;
+        }
         int k=floor(float(-window_height/2+up-pos.y)/(height+pad*2));
         if(contains<int>(k,0,selections.size()-1))selection=k;
-        state=-1;
+        state=-1;box.close();
     }
     optional<int> get(){//nullopt表示还未做出选择，-1表示已放弃选择，>=0表示正常选择
         if(!state&&!selection)return -1;
@@ -1035,9 +1057,32 @@ public:
             sorted_locations.insert(sorted_locations.begin(),0);
         }
     }
+    /// <summary>
+    /// 批量把点位插入到列表最前面（顶部）
+    /// </summary>
+    /// <param name="locs">待插入的点位，保持其原有相对顺序</param>
+    void add_to_head(const vector<Location>&locs){
+        src.insert(src.begin(),locs.begin(),locs.end());
+        if(is_origin){
+            //未搜索时显示顺序与 src 一致，插入后重建为 0..n-1 即保持原有相对顺序
+            sorted_locations.resize(src.size());
+            for(size_t i=0;i<src.size();i++)sorted_locations[i]=i;
+        }else{
+            for(auto& idx:sorted_locations)idx+=locs.size();
+            sorted_locations.insert(sorted_locations.begin(),locs.size(),0);
+            for(size_t i=0;i<locs.size();i++)sorted_locations[i]=i;
+        }
+    }
     void push_back(const Location& loc={}){
         src.push_back(loc);
         sorted_locations.push_back(src.size()-1);
+    }
+    /// <summary>
+    /// 批量把点位追加到列表最后（底部）
+    /// </summary>
+    /// <param name="locs">待追加的点位，按传入顺序依次追加</param>
+    void push_back(const vector<Location>&locs){
+        for(const auto&loc:locs)push_back(loc);
     }
     void erase(size_t index){//删除指定索引的点位
         if(index>=sorted_locations.size())throw out_of_range("locations_struct索引越界");
@@ -1821,25 +1866,69 @@ private:
             list.boxes[0]=(sv==0)?Box{{0,0,0},{16,8,16}}:Box{{0,8,0},{16,16,16}};
             break;
         case BlockType::stairs:
-        case BlockType::polished_andesite_stairs:
-        case BlockType::granite_stairs: {
-            list.count=2;
-            list.boxes[0]={{0,0,0},{16,8,16}}; // 底座
-            int dir=sv&0x03;
-            switch(dir) {
-            case 0: list.boxes[1]={{0,8,0},{16,16,8}}; break;
-            case 1: list.boxes[1]={{0,8,8},{16,16,16}}; break;
-            case 2: list.boxes[1]={{0,8,0},{8,16,16}}; break;
-            case 3: list.boxes[1]={{8,8,0},{16,16,16}}; break;
-            default: list.boxes[1]={{0,8,0},{16,16,8}}; break;
-            }
-            bool turn=sv&0x04;
-            if(turn){//上下翻转
-				list.boxes[0].min.y+=8; list.boxes[0].max.y+=8;
-				list.boxes[1].min.y-=8; list.boxes[1].max.y-=8;
-            }
-            break;
-        }
+		case BlockType::polished_andesite_stairs:
+		case BlockType::granite_stairs: {
+		    // 解码 sv
+		    int dir = sv & 0x03;           // 0=北, 1=南, 2=西, 3=东
+		    int half = (sv >> 2) & 0x01;   // 0=bottom, 1=top
+		    int shape = (sv >> 3) & 0x07;  // 形状
+		
+		    // 辅助函数：绕方块中轴 (Y轴) 逆时针旋转 90 度
+		    auto rotate_box_90 = [](Box b) {
+		        return Box{
+		            { 16 - b.max.z, b.min.y, b.min.x },
+		            { 16 - b.min.z, b.max.y, b.max.x }
+		        };
+		    };
+		
+		    Box base_boxes[MAX_BOXES_PER_BLOCK];
+		    int num_boxes = 0;
+		
+		    // 1. 统一的完整底座 (所有形状共用)
+		    base_boxes[num_boxes++] = {{0,0,0}, {16,8,16}};
+		
+		    // 2. 上半部分的特殊台阶（以 facing=north 为基准）
+		    // 此时正面朝北(z=0)，阶梯朝南(z=16)
+		    if (shape == 0) { // straight (直梯)
+		        // 占据整个前半部分
+		        base_boxes[num_boxes++] = {{0,8,0}, {16,16,8}};
+		    } else if (shape == 1) { // inner_left (内左转角)
+		        // 包含前半部分 + 左后部分
+		        base_boxes[num_boxes++] = {{0,8,0}, {16,16,8}};
+		        base_boxes[num_boxes++] = {{0,8,8}, {8,16,16}};
+		    } else if (shape == 2) { // inner_right (内右转角)
+		        // 包含前半部分 + 右后部分
+		        base_boxes[num_boxes++] = {{0,8,0}, {16,16,8}};
+		        base_boxes[num_boxes++] = {{8,8,8}, {16,16,16}};
+		    } else if (shape == 3) { // outer_left (外左转角)
+		        // 只有左前部分有上层方块
+		        base_boxes[num_boxes++] = {{0,8,0}, {8,16,8}};
+		    } else if (shape == 4) { // outer_right (外右转角)
+		        // 只有右前部分有上层方块
+		        base_boxes[num_boxes++] = {{8,8,0}, {16,16,8}};
+		    }
+		
+		    // 3. 根据 dir 决定逆时针旋转次数
+		    // dir: 0(北), 1(南), 2(西), 3(东)
+		    static const int rotations[] = {0, 2, 3, 1};
+		    int rot_count = rotations[dir];
+		
+		    // 4. 旋转并处理 half 翻转
+		    for (int i = 0; i < num_boxes; ++i) {
+		        Box b = base_boxes[i];
+		        for (int r = 0; r < rot_count; ++r) {
+		            b = rotate_box_90(b);
+		        }
+		        if (half == 1) { // 倒置 (top)
+		            int temp = b.min.y;
+		            b.min.y = 16 - b.max.y;
+		            b.max.y = 16 - b.min.y;
+		            b.max.y = 16 - temp; // 修正上面的写法
+		        }
+		        list.boxes[list.count++] = b;
+		    }
+		    break;
+		}
         default:
             // 其余方块按完整方块处理
             list.count=1;
@@ -2421,8 +2510,7 @@ inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
         cache_chunk(x,z);
         chunk[name][x&15][y+Ydelta][z&15]=block;
         changed.insert(name);
-
-        //更新方块露天数据
+#ifndef NO_RENDER//更新方块露天数据
         auto& op=open_air[name][x&15][z&15];
         if(block.type==BlockType::air){
             int lowest=y-1+Ydelta;
@@ -2432,13 +2520,15 @@ inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
             else op=lowest;
         }
         else op=max<uint8_t>(op.value_or(0),y+Ydelta);
-
+#endif
         lock_guard<shared_mutex>write_to_chunks(protect_chunks);
         if(chunks.contains(name)){
             chunks.erase(name); unsaved.erase(name); chunks_order.erase(name);
         }
     }
+#ifndef NO_RENDER
     if(cal)ChunksFaces.recal_chunk(x,z);
+#endif
 }
 bool is_int(float a) {
     return abs(int(a)-a)==0;    //是整数
