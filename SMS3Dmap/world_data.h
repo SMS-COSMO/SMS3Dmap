@@ -710,6 +710,7 @@ struct Stage{
         bool Chinese_numerical_mapping=true;//中文数字映射
         bool allow_diagonal_movement=true;//允许导航寻路走对角线
         bool sneak_to_floor=false;//潜行时回到地面
+        bool sky_follow_time=true;//天空颜色是否跟随当前时间：关闭后天空固定为晴天极浅天蓝色
         size_t navigation_mode=0;
         size_t huge_open_air_weight=2;//极大避雨权重
         size_t render_distance_mode=0;//渲染距离模式，0为曼哈顿距离，1为切比雪夫距离，2为欧几里得距离
@@ -739,10 +740,36 @@ private:
         default: return gamemode::visitor;
         }
     }
+    /// <summary>
+    /// 效果 -> 存档中使用的稳定英文键名
+    /// </summary>
+    /// <param name="e">待查询的效果枚举值</param>
+    /// <returns>对应的英文键名；未知效果（如 COUNT）返回 nullptr</returns>
+    static const char* effect_key(Effect e) {
+        switch(e) {
+        case Effect::speed:      return "speed";
+        case Effect::jump_boost: return "jump_boost";
+        default:                 return nullptr;
+        }
+    }
+    /// <summary>
+    /// 存档键名 -> 效果枚举值
+    /// </summary>
+    /// <param name="key">存档 JSON 中的键名</param>
+    /// <param name="out">识别成功时写入对应的效果枚举值，失败时保持不变</param>
+    /// <returns>键名可识别返回 true，否则返回 false</returns>
+    static bool effect_from_key(const string& key,Effect& out) {
+        if(key=="speed")      { out=Effect::speed;      return true; }
+        if(key=="jump_boost") { out=Effect::jump_boost; return true; }
+        return false;
+    }
 public:
     vec3& position=player.position;
     vec3& direction=player.direction;
     gamemode& mode=player.mode;
+
+    /// 玩家效果等级表：效果 -> 等级（0 表示未获得该效果），与 player.effects 共享同一份数据
+    unordered_map<Effect,uint8_t>& effects=player.effects;
 
     // ---- 设置页面（Stage::Settings）中需要持久化到 player_data.json 的用户设置项 ----
     // 以引用方式直接绑定 Stage 中的实际字段：读写这些成员等价于操作界面上的设置项，
@@ -753,6 +780,8 @@ public:
     bool& allow_diagonal_movement=stage.settings.allow_diagonal_movement;
     /// 潜行时回到地面：潜行状态下是否把视点吸附回地面高度
     bool& sneak_to_floor=stage.settings.sneak_to_floor;
+    /// 天空颜色跟随时间：开启后天空明暗随太阳高度角变化，关闭则始终使用晴天极浅天蓝色
+    bool& sky_follow_time=stage.settings.sky_follow_time;
     /// 导航模式：路线规划算法分支的选择项下标
     size_t& navigation_mode=stage.settings.navigation_mode;
     /// 极大避雨权重：避雨路径计算中“极大开阔空间”的权重，有效范围从 1 开始
@@ -771,12 +800,24 @@ public:
         j["mode"]=int(mode);
         j["first_run"]=first_run;
 
+        // 效果表：以稳定英文键名落盘（而非枚举下标），这样将来调整 Effect 枚举顺序
+        // 也不会让旧存档的等级错位到别的效果上；等级为 0 的效果不必写入，加载时按默认 0 处理
+        json effects_json=json::object();
+        for(Effect effect=Effect(0); effect<Effect::COUNT; effect++) {
+            const char* key=effect_key(effect);
+            auto it=effects.find(effect);
+            if(key==nullptr||it==effects.end()||it->second==0) continue;
+            effects_json[key]=int(it->second);
+        }
+        j["effects"]=effects_json;
+
         // 设置页面的用户设置项集中写入 settings 子对象，与玩家状态一起落盘，
         // 这样后续新增设置项只需在这里增删键值，不改动文件结构
         j["settings"]=json::object({
             {"Chinese_numerical_mapping",Chinese_numerical_mapping},
             {"allow_diagonal_movement",allow_diagonal_movement},
             {"sneak_to_floor",sneak_to_floor},
+            {"sky_follow_time",sky_follow_time},
             {"navigation_mode",navigation_mode},
             {"huge_open_air_weight",huge_open_air_weight},
             {"render_distance_mode",render_distance_mode}
@@ -806,6 +847,18 @@ public:
         mode=to_gamemode(j.value("mode",int(mode)));
         first_run=j.value("first_run",first_run);
 
+        // 效果表：老版本存档没有 effects 键时整段跳过，保持构造时的默认 0；
+        // 键名不可识别或值类型不符时静默忽略，避免手工改坏的存档导致启动失败
+        if(j.contains("effects")&&j["effects"].is_object()) {
+            for(const auto& item: j["effects"].items()) {
+                Effect effect;
+                if(!effect_from_key(item.key(),effect)) continue;
+                if(!(item.value().is_number_integer()||item.value().is_number_unsigned())) continue;
+                // 等级来自存档属外部输入，必须钳制到 uint8_t 能表示的范围，否则会截断成错误等级
+                effects[effect]=static_cast<uint8_t>(std::clamp<long long>(item.value().get<long long>(),0,255));
+            }
+        }
+
         // 设置项：老版本存档没有 settings 键时整段跳过，保持当前（即默认）值，保证向下兼容
         if(j.contains("settings")&&j["settings"].is_object()) {
             const json& s=j["settings"];
@@ -816,6 +869,7 @@ public:
             read_bool("Chinese_numerical_mapping",Chinese_numerical_mapping);
             read_bool("allow_diagonal_movement",allow_diagonal_movement);
             read_bool("sneak_to_floor",sneak_to_floor);
+            read_bool("sky_follow_time",sky_follow_time);
 
             // 下标/权重类字段来自存档文件，属于外部输入，必须钳制到界面提供的合法区间，
             // 否则选项下标或 switch 分支可能越界

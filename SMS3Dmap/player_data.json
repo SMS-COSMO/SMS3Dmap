@@ -1,14 +1,17 @@
 {
     "direction": [
-        -3.627232581493445e-05,
-        -0.9999499917030334,
-        -0.010000668466091156
+        -0.021487059071660042,
+        -0.9995501041412354,
+        -0.020925968885421753
     ],
+    "effects": {
+        "speed": 20
+    },
     "first_run": 0,
     "mode": 2,
     "position": [
         273.3956298828125,
-        267.0603332519531,
+        -53.0,
         101.47148132324219
     ],
     "settings": {
@@ -17,6 +20,7 @@
         "huge_open_air_weight": 2,
         "navigation_mode": 0,
         "render_distance_mode": 0,
+        "sky_follow_time": true,
         "sneak_to_floor": false
     },
     "version": "0.3.5.2"

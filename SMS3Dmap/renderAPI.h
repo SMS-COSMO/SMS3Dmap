@@ -11,6 +11,7 @@
 #include<fstream>
 #include <functional>
 #include"world_data.h"
+#include"solar_track.hpp"
 //#include"test.h"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -2834,6 +2835,10 @@ public:
         add_ui<select_setting_UI>(Page::settings,select_setting_UI{"渲染距离模式","",stage.settings.render_distance_mode,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*4.5;},
             {"曼哈顿距离(性价比高)","切比雪夫距离(同MC)","欧几里得距离(圆)"},
             [](){ChunksFaces.CacheFaces();},{false,true}});
+
+        // 天空颜色跟随时间：关闭后固定为晴天浅蓝色，避免夜间过暗看不清建筑细节
+        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"天空颜色跟随时间","",stage.settings.sky_follow_time,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*5.5;},
+            [](){},{false,true}});
     }
 }click_UI;
 
@@ -3186,22 +3191,65 @@ void mouse_control(){
         stage.settings.roll_y=clamp<int>(stage.settings.roll_y,0,max_y);
     }
 }
+// 返回当前 UTC 时刻、指定经纬度处的太阳高度角（度，已含大气折射修正）。
+// 参数：latitude 北纬为正，longitude 东经为正。
+static double GetCurrentSunAltitude(double latitude=22.5688,double longitude=114.0886) {
+    // system_clock::now() 是 UTC 基准的绝对时间点；
+    // floor<days> 得到当天 UTC 零点的 sys_days，直接交给 year_month_day。
+    auto now=std::chrono::system_clock::now();
+    auto dp=std::chrono::floor<std::chrono::days>(now);
+    std::chrono::year_month_day ymd{dp};
+    std::chrono::hh_mm_ss hms{now-dp};
+
+    solTrack::Time t;
+    t.year=static_cast<int>(ymd.year());
+    t.month=static_cast<unsigned>(ymd.month());
+    t.day=static_cast<unsigned>(ymd.day());
+    t.hour=static_cast<int>(hms.hours().count());
+    t.minute=static_cast<int>(hms.minutes().count());
+    // 整秒 + 亚秒小数部分
+    t.second=static_cast<double>(hms.seconds().count())
+        +std::chrono::duration<double>(hms.subseconds()).count();
+
+    solTrack::Location loc;
+    loc.latitude=latitude;
+    loc.longitude=longitude;
+
+    solTrack::Position pos;
+    solTrack::ComputePosition(t,loc,&pos); // 默认度制、南=0
+    return pos.altitudeRefract;
+}
+// 返回当前时刻、指定经纬度处的天空明暗系数：
+//   1.0 = 全亮（白天），0.0 = 全暗（夜间）。
+// 参数：latitude 北纬为正，longitude 东经为正。
+static double GetCurrentSkyBrightness(double latitude=22.5688,double longitude=114.0886) {
+    // 高度角 >= 0°：白天；<= -18°：天文晨昏蒙影结束，视为全暗；
+    // 中间用 linear_map 做线性过渡。
+    const double alt=GetCurrentSunAltitude(latitude,longitude);
+    return linear_map(std::clamp(alt,-18.0,0.0),
+        -18.0,0.0,   // 输入区间
+        0.0,1.0);   // 输出区间
+}
 
 /// <summary>
 /// 绘制一帧
 /// </summary>
 void Draw(bool interact=true){
     try{
-        //计时，每隔1秒save一次：
+		static vec3 sky_color=vec3(0.941,1,1)*(stage.settings.sky_follow_time?GetCurrentSkyBrightness():1.0);//极浅天蓝色
+        //计时，每隔1秒
         static auto last_save=chrono::steady_clock::now();
         if(chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now()-last_save).count()>=1) {
+            // 开关关闭时亮度恒为1，等价于固定晴天极浅天蓝色；
+            // 仅在开启时才求解太阳高度角，省掉无意义的计算
+            sky_color=vec3(0.941,1,1)*(stage.settings.sky_follow_time?GetCurrentSkyBrightness():1.0);
             user_data.save();
             last_save=chrono::steady_clock::now();
         }
 
         tr.frame_begin();//每帧开始集成异步完成的字形
         if(stage.page==Page::world)
-            glClearColor(0.941,1,1,1);  // 设置清屏颜色为极浅天蓝色|城市常见：(0.839f,0.882f,0.914f,1.0f)
+            glClearColor(sky_color.x,sky_color.y,sky_color.z,1);  // 设置清屏颜色为极浅天蓝色|城市常见：(0.839f,0.882f,0.914f,1.0f)
         else glClearColor(1.0f,1.0f,1.0f,1.0f);
         glViewport(0,0,window_width,window_height);  // 设置渲染视口为窗口大小
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);  //清除颜色缓冲区与深度缓冲区

@@ -66,6 +66,9 @@
     <ClInclude Include="..\include\bimap.hpp">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="..\include\solar_track.hpp">
+      <Filter>头文件</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="MC地图转换程序.cpp">
@@ -81,6 +84,12 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="字符串字面量统计器.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="..\include\SolTrack.c">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="..\include\solar_track.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
