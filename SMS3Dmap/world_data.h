@@ -4,6 +4,7 @@
 #include"upgraded_list.h"
 #include"bimap.hpp"
 #include"json.hpp"
+#include <cpr/cpr.h>
 #include<array>
 #include<cfloat>
 #include<charconv>
@@ -90,7 +91,7 @@ enum class BlockType:uint16_t { //<方块类型>
     polished_andesite,
     smooth_stone_slab,
     water,
-    roof,
+    polished_deepslate_slab,
     brown_block,yellow_block,green_block,blue_block,white_block,
     ceiling,
     acacia_leaves,jungle_leaves,spruce_leaves,
@@ -135,7 +136,7 @@ inline bimap<BlockType,string> block_map={
     {BlockType::polished_andesite,"磨制安山岩"},
     {BlockType::smooth_stone_slab,"平滑石头台阶"},
     {BlockType::water,"水"},
-    {BlockType::roof,"屋顶"},
+    {BlockType::polished_deepslate_slab,"磨制深板岩台阶"},
     {BlockType::brown_block,"棕色方块"},
     {BlockType::yellow_block,"黄色方块"},
     {BlockType::green_block,"绿色方块"},
@@ -178,9 +179,9 @@ BlockType& operator++(BlockType& a,int) {
     a=BlockType(uint16_t(a)+1);
     return a;
 }
-#define performance_wait//由于性能问题，需要限制实例方块的数量
+//#define performance_wait//由于性能问题，需要限制实例方块的数量
 #ifndef performance_wait
-#define performance_wait_manager ,BlockType::roof
+#define performance_wait_manager ,BlockType::polished_deepslate_slab
 #else
 #define performance_wait_manager
 #endif
@@ -224,12 +225,13 @@ inline int window_width=800;
 inline int window_height=600;
 #endif
 inline float aspect=float(window_width)/window_height;//宽高比
-inline int view_distance=12;//渲染距离
+inline int view_distance=25;//渲染距离
 inline float speed=6.0;
 inline float sight_height=1.62;//视点高度
 inline float player_height=1.8;//玩家高度
 inline vec3 world_spawn={289,-53,268};//世界出生点
 inline const string GameVersion="0.3.5.2";
+inline int GLES_minor_version;
 #define SPEED min<float>(speed/FPS.get()*(1+player[Effect::speed]*0.2/*每级速度效果提供20%速度加成*/),100)
 fs::path Path(string p){ return fs::path(g_path)/fs::path(p); }
 fs::path ePath(string p){ return fs::path(g_epath)/fs::path(p); }
@@ -1916,8 +1918,13 @@ private:
         /**/case BlockType::smooth_stone_slab:
         case BlockType::polished_andesite_slab:
         case BlockType::polished_diorite_slab:
+		case BlockType::polished_deepslate_slab:
             list.count=1;
-            list.boxes[0]=(sv==0)?Box{{0,0,0},{16,8,16}}:Box{{0,8,0},{16,16,16}};
+            switch(sv){
+			case 0:list.boxes[0]={{0,0,0},{16,8,16}}; break;//bottom
+			case 1:list.boxes[0]={{0,8,0},{16,16,16}}; break;//top
+			case 2:list.boxes[0]={{0,0,0},{16,16,16}}; break;//double
+            }
             break;
         case BlockType::stairs:
 		case BlockType::polished_andesite_stairs:
@@ -2378,7 +2385,7 @@ private:
                                     neighbor=chunks(wx,wy,wz);// 邻居在相邻区块
                                 }
 
-                                if(!clear_block.contains(neighbor.type)) {
+                                if(!clear_block.contains(neighbor.type)||neighbor.type==block.type) {
                                     const BoxList& n_boxes=get_boxes(neighbor.type,neighbor.sv);
                                     // 邻居 Box 平移到当前方块坐标系后再做遮挡剔除
                                     ivec3 shift=ivec3(n_pos.x-x,n_pos.y-y,n_pos.z-z)*16;
@@ -2816,10 +2823,45 @@ int command_compliter(const string& content){
         }
         return result;
     };
+	static auto to_BlockType=[](const string& name){
+        if(name.empty())return BlockType::air;
+        else if(name=="air")return BlockType::air;
+        else if(name=="cube")return BlockType::cube;
+        else{
+            static unordered_map<string,BlockType>blocktypes;
+            static once_flag flag; static auto init=[](){
+                for(BlockType i=BlockType(0); i<BlockType::COUNT; i++)
+                    blocktypes[to_str(i)]=i;
+            }; call_once(flag,init);
+            if(blocktypes.contains(convert_encoding(name,UTF_8,default_font)))return blocktypes[convert_encoding(name,UTF_8,default_font)];
+            else throw runtime_error("不存在的方块类型");
+        }
+	};
+	static auto read_block=[](istringstream& stream){
+        Block block; string name; int sv;
+        stream>>name;block.type=to_BlockType(name);
+        if(!(stream>>sv))sv=0;
+		return block;
+	};
     istringstream stream(content);
     string command; if(!(stream>>command))return false;
     if(command[0]=='/'){
-        if(command=="/gamemode"||command=="/mode"){
+        if(command=="/help"){
+			string cmd;stream>>cmd;
+			if(cmd.empty()){
+                stage.world.message.set("目前支持的指令有：/gamemode、/tp、/kill、/fill、/setblock、/rd、/effect。各个指令的语法与MC基本相同。例如，输入/help gamemode可查看该指令的帮助。其中[]表示该参数可省略","帮助",{Config::confirm});
+                return true;
+            }
+            if(cmd[0]=='/')cmd.erase(0,1);//去掉开头的斜杠
+            if(cmd=="gamemode"||cmd=="mode") stage.world.message.set("切换游戏模式。/gamemode与/mode等价。参数：\nvisitor(0)/creative(1)/spectator(3)","帮助",{Config::confirm});
+			else if(cmd=="tp") stage.world.message.set("传送到指定坐标。参数：\nx y z","帮助",{Config::confirm});
+			else if(cmd=="kill") stage.world.message.set("返回出生点。参数：\n@s、@a、@e、@p或不填","帮助",{Config::confirm});
+			else if(cmd=="fill") stage.world.message.set("填充指定区域的方块。参数：\nx1 y1 z1 x2 y2 z2 [方块类型(中文名/air)] [方块特殊值] [force]","帮助",{Config::confirm});
+			else if(cmd=="setblock") stage.world.message.set("在指定位置放置一个方块。参数：\nx y z [方块类型(中文名/air)] [方块特殊值]","帮助",{Config::confirm});
+			else if(cmd=="renderdistance"||cmd=="rd") stage.world.message.set("设置渲染距离。/renderdistance与/rd等价。参数：\n[距离(整数)，默认12]","帮助",{Config::confirm});
+			else if(cmd=="effect") stage.world.message.set("给予或清除效果。参数：\n(give/clear) 效果类型 等级（仅give）","帮助",{Config::confirm});
+			else stage.world.message.set("未知指令："+cmd,"错误",{Config::confirm});
+        }else if(command=="/gamemode"||command=="/mode"){
             string mode; if(!(stream>>mode))throw runtime_error("缺少模式参数");
             size_t Mode;
             if(mode=="visitor"||mode=="0"||mode=="adventure")Mode=0;
@@ -2834,17 +2876,14 @@ int command_compliter(const string& content){
             sight_height=0.1;
             if(Mode==1){ player.mode=gamemode::creative; }
             else if(Mode==3){ player.mode=gamemode::spectator; }
-        }
-        else if(command=="/tp"){
-            player.position=move(vec3_reader(stream));
-        }
-        else if(command=="/kill"){
+        }else if(command=="/tp"){
+            player.position=vec3_reader(stream);
+        }else if(command=="/kill"){
             string target; if(!(stream>>target))player.position=world_spawn;
             else if(unordered_set<string>{"@s","@a","@e","@p"}.contains(target))player.position=world_spawn;
             else throw runtime_error("目标类型不存在");
             stage.world.message.set("已返回出生点","提示",{Config::confirm});
-        }
-        else if(command=="/fill"){
+        }else if(command=="/fill"){
             static auto fill=[](ivec3 start,ivec3 end,Block block,bool force=false){
                 ivec2 last_={floor(start.x/16.0),floor(start.z/16.0)},this_;
                 unordered_set<ivec2>wait_recal;
@@ -2873,21 +2912,7 @@ int command_compliter(const string& content){
             ivec3 end=vec3_reader(stream);
             for(int i=0; i<3; i++)if(end[i]<start[i])swap(end[i],start[i]);
             start.y=max(start.y,-Ydelta); end.y=min(end.y,max_Y);
-            Block block; string name; int sv;
-            if(!(stream>>name))block.type=BlockType::air;
-            else if(name=="air")block.type=BlockType::air;
-            else if(name=="cube")block.type=BlockType::cube;
-            else{
-                static unordered_map<string,BlockType>blocktypes;
-                static once_flag flag; static auto init=[](){
-                    for(BlockType i=BlockType(0); i<BlockType::COUNT; i++)
-                        blocktypes[to_str(i)]=i;
-                }; call_once(flag,init);
-                if(blocktypes.contains(convert_encoding(name,UTF_8,default_font)))block.type=blocktypes[convert_encoding(name,UTF_8,default_font)];
-                else throw runtime_error("不存在的方块类型");
-            }
-            if(!(stream>>sv))sv=0;
-            block.sv=sv;
+			Block block=read_block(stream);
             //接下来读入force参数
             bool force=0; string force_str;
             if(stream>>force_str){
@@ -2899,14 +2924,16 @@ int command_compliter(const string& content){
                 stage.world.message.set("已强制填充","提示",{Config::confirm});
             }
             else thread(fill,start,end,block,force).detach();
+        }else if(command=="/setblock"){
+			ivec3 pos=vec3_reader(stream);
+            Block block=read_block(stream);
+			chunks.write(pos.x,pos.y,pos.z,block);
         }
         else if(command=="/renderdistance"||command=="/rd"){
-            int d=12; if(!(stream>>d))throw runtime_error("请输入正确的距离");
-            if(d<=0)throw runtime_error("距离过小，至少为1");
+            int d=12;if((stream>>d)&&d<0)throw runtime_error("距离过小，至少为0");
             view_distance=d;
             ChunksFaces.CacheFaces();
-        }
-        else if(command=="/effect"){
+        }else if(command=="/effect"){
             string cmd;if(!(stream>>cmd))throw runtime_error("缺少参数：give或clear");
             string effect_;Effect effect;
             if(cmd=="give"){

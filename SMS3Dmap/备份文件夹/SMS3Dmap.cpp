@@ -11,52 +11,52 @@ EGLSurface surface;
 EGLContext context;
 EGLNativeWindowType nativeWindow;
 struct General_Processor{
-    void first_click(){//鼠标左键/第一根手指按下
-        ivec2 pos=player.ms[0].this_pos;
+    void first_click(ivec2 pos=player.ms[0].this_pos){//鼠标左键/第一根手指按下
         if(stage.error.wait()){
-            if(stage.error.interact())return;
+            if(stage.error.interact(pos))return;
         }
         if(stage.page==Page::world){
             if(stage.world.message.wait()){
-                stage.world.message.interact();
+                stage.world.message.interact(pos);
                 return;
             }
-            if(click_UI.interact())return;
+            if(click_UI.interact(pos))return;
             if(player.mode!=gamemode::creative)return;
-            auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,0,0);
-            if(block_pos)
+            
 #ifdef _WIN32//挖掘鼠标指向的方块
-                chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
+            auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,0,0);
+            if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
 #elif defined(__ANDROID__)//将鼠标指向的方块设置为方块
-                chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType(rand()%(int(BlockType::COUNT)-1)+1),0});//BlockType::stairs
+            auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,1,0);
+            if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
 #endif
         }
         else if(stage.page==Page::search){
             if(stage.search.message.wait()){
-                stage.search.message.interact();
+                stage.search.message.interact(pos);
                 return;
             }
-            click_UI.interact();
+            click_UI.interact(pos);
         }else{
             if(stage.settings.message.wait()){
-                stage.settings.message.interact();
+                stage.settings.message.interact(pos);
                 return;
             }
             if(stage.settings.selection.on()){
-                stage.settings.selection.interact();
+                stage.settings.selection.interact(pos);
                 return;
             }
-            click_UI.interact();
+            click_UI.interact(pos);
         }
     }
     void second_click(){//鼠标右键/第二根手指按下
         if(stage.page!=Page::world||player.mode!=gamemode::creative)return;
-        auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,1,0);
-        if(block_pos)
 #ifdef _WIN32//将鼠标指向的方块设置为方块
-            chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
+        auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,1,0);
+        if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
 #elif defined(__ANDROID__)// 挖掘鼠标指向的方块
-            chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
+        auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,0,0);
+        if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
 #endif
     }
 }gp;
@@ -88,6 +88,19 @@ void EGL_init(EGLNativeWindowType nativeWindow,EGLNativeDisplayType nativeDispla
         EGL_NONE
     };
     context=eglCreateContext(display,configs,EGL_NO_CONTEXT,context_attribs);
+    if(context==EGL_NO_CONTEXT){
+        // 创建失败：ANGLE 不支持该客户端版本，或 config 不匹配
+        cout<<"eglCreateContext failed, eglGetError=0x"<<hex<<eglGetError()<<dec<<endl;
+        return ;
+    }
+    if(!eglMakeCurrent(display,surface,surface,context)){
+        cout<<"eglMakeCurrent failed, eglGetError=0x"<<hex<<eglGetError()<<dec<<endl;
+        context=EGL_NO_CONTEXT;
+        return ;
+    }
+    // 打印实际拿到的版本，而不是请求的版本
+    cout<<"EGL_VERSION: "<<eglQueryString(display,EGL_VERSION)<<endl;
+    cout<<"GL_VERSION:  "<<glGetString(GL_VERSION)<<endl;
     eglMakeCurrent(display,surface,surface,context);//绑定上下文
 
 }
@@ -144,7 +157,7 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
             if(wParam==VK_RETURN) {// 提交输入：获取文本，退出输入模式
                 if(stage.page==Page::world){
                     try{ command_compliter(*content); }
-                    catch(const runtime_error& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
+                    catch(const exception& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
                 }
                 end_text_input(stage.page==Page::world);
                 return 0;
@@ -227,13 +240,17 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
         return 0;
 
     case WM_KEYUP:
-        if(stage.page==Page::world&&stage.input.on)return 0;
+        if(stage.page!=Page::world||stage.input.on)return 0;
         // wParam 包含释放的虚拟键码
         switch(wParam) {
         case 'W':case 'w':player.w_pressing=false; break;
         case 'A':case 'a':player.a_pressing=false; break;
         case 'S':case 's':player.s_pressing=false; break;
         case 'D':case 'd':player.d_pressing=false; break;
+        case VK_OEM_2/*主键盘'/'*/:case VK_DIVIDE/*小键盘'/'*/:{
+            stage.world.chat_text.write("/");
+			[[fallthrough]];
+        }
         case 'T':case 't':{
 			start_text_input(stage.world.chat_text.get());
             break;
@@ -319,6 +336,7 @@ void renderFrame(bool interact){
 }
 int main(){
     try{
+        //eglSwapInterval(display,0);
         //SetConsoleOutputCP(CP_UTF8);
         //#ifdef _WIN32
         // 获取当前应用程序的实例句柄
@@ -335,6 +353,7 @@ int main(){
 #else
         ShowWindow(GetConsoleWindow(),SW_SHOW);
 #endif
+        //ShowWindow(GetConsoleWindow(),SW_SHOW);
         // 将 Win32 窗口句柄转换为 EGL 可以理解的类型
         // EGLNativeWindowType 在 Windows 上实际就是 HWND
         nativeWindow=reinterpret_cast<EGLNativeWindowType>(hwnd);
@@ -374,8 +393,10 @@ int main(){
         EGL_destroy();
     }
     catch(const exception& e) {
-        cerr<<"发生异常: "<<e.what()<<endl;
+        Error("发生异常: "+string(e.what()));
+#ifdef _DEBUG
         while(1){}
+#endif
     }
 }
 #elif defined(__ANDROID__)
@@ -450,7 +471,7 @@ static void handleGameMotion(android_app* app,GameActivityMotionEvent* motion) {
     case AMOTION_EVENT_ACTION_MOVE: {//手指滑动
         for(int i=0; i<motion->pointerCount; ++i) {
             auto [id,pos]=get_pos(i);
-            if(contains(player.ms,id))player.ms[id].this_pos=pos;
+            if(player.ms.contains(id))player.ms[id].this_pos=pos;
         }
         return;
     }
@@ -458,12 +479,12 @@ static void handleGameMotion(android_app* app,GameActivityMotionEvent* motion) {
     case AMOTION_EVENT_ACTION_POINTER_UP:{//手指抬起
         GameActivityPointerAxes* pointer=&motion->pointers[pointerIndex];
         int id=pointer->id;
-        if(!contains(player.ms,id))return;
+        if(!player.ms.contains(id))return;
         // ----- 交互逻辑（与 Windows 端保持一致）-----
         auto end=chrono::steady_clock::now();
         auto duration=(chrono::duration<double>(end-player.ms[id].downTime)).count();
         if(player.ms[id].this_pos==player.ms[id].last_pos){
-            if(duration<0.3)gp.first_click();//短按
+            if(duration<0.3)gp.first_click(player.ms[id].this_pos);//短按
             else gp.second_click();//长按
         }
         player.ms[id].pressing=false;
@@ -530,7 +551,12 @@ static void onAppCmd(struct android_app* app,int32_t cmd) {
                 glViewport(0,0,window_width,window_height);
             }
             break;
-
+		case APP_CMD_WINDOW_INSETS_CHANGED:{
+            // 查询导航栏 Insets
+            ARect navInsets;
+ 		    GameActivity_getWindowInsets(app->activity,GAMECOMMON_INSETS_TYPE_NAVIGATION_BARS,&navInsets);
+            stage.world.navigation_bar_right=navInsets.right;
+        }
         default:
             break;
         }
@@ -609,6 +635,8 @@ void android_main(struct android_app* app) {
         g_javaVM=app->activity->vm;
         g_activity=app->activity->javaGameActivity;
         app->onAppCmd=onAppCmd;   // 设置生命周期回调
+
+        callAndroid<void>("keepScreenOn",true);//开启屏幕常亮
 
         // 设置输入事件过滤器（只处理触摸/摇杆，其他事件交给系统）
         android_app_set_motion_event_filter(app,motion_event_filter);

@@ -21,7 +21,7 @@ unordered_map<string,BlockType>block_transform_map={
 	identity(polished_andesite)
 	identity(smooth_stone_slab)
 	identity(water)
-	{"polished_deepslate_slab",BlockType::roof},
+	{"polished_deepslate_slab",BlockType::polished_deepslate_slab},
 	{"barrel",BlockType::brown_block},
 	{"yellow_shulker_box",BlockType::yellow_block},
 	{"lime_shulker_box",BlockType::green_block},
@@ -54,15 +54,6 @@ unordered_map<string,BlockType>block_transform_map={
 	identity(oak_leaves)
 	{"red_shulker_box",BlockType::red_block},//红色潜影盒
 	identity(cyan_stained_glass)
-    {"mca",BlockType::mya},
-    {"mcb",BlockType::myb},
-    {"mcc",BlockType::mya},
-    {"Block3",BlockType::my_block3},
-    {"Block4",BlockType::my_block4},
-    {"a",BlockType::ma},
-    {"Block5",BlockType::my_block5},
-    identity(0)
-    {"k",BlockType::2},
 };
 int main() {
 	player.mode=gamemode::creative;
@@ -78,11 +69,12 @@ int main() {
 			for(int z=-121; z<=268; z++)
 				for(int y=-Ydelta; y<=-Ydelta+114; y++){
 					string s;
-					file>>s;//if(x==304&&y==5&&z==92)cout<<s<<endl;
-					if(s.find("_door")!=string::npos||s.find("_trapdoor")!=string::npos)chunks.write(x,y,z,{BlockType::air,0},0);//无视门与活板门，因为会阻挡导航路径
-					else if(s.find("planks")!=string::npos)chunks.write(x,y,z,{BlockType::planks,0},0);
-					else if(contains(block_transform_map,s))chunks.write(x,y,z,{block_transform_map[s],0},0);
-					else chunks.write(x,y,z,{BlockType::unknown,0},0);
+					uint8_t sv; int SV;//使用整数类型读取sv，避免uint8_t被当作字符处理
+					file>>s>>SV; sv=static_cast<uint8_t>(SV);
+					if(s.find("_door")!=string::npos||s.find("_trapdoor")!=string::npos)chunks.write(x,y,z,{BlockType::air,sv},0);//无视门与活板门，因为会阻挡导航路径
+					else if(s.find("planks")!=string::npos)chunks.write(x,y,z,{BlockType::planks,sv},0);
+					else if(block_transform_map.contains(s))chunks.write(x,y,z,{block_transform_map[s],sv},0);
+					else chunks.write(x,y,z,{BlockType::unknown,sv},0);
 					//if(x==304&&y==5&&z==92)cout<<to_str(chunks(x,y,z).first)<<endl;
 				}
 			//if((x+1)%16==0)chunks.save();

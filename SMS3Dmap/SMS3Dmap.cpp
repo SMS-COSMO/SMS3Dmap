@@ -6,10 +6,39 @@
 #include<iostream>
 //#include"test.h"
 using namespace std;
-EGLDisplay display;
-EGLSurface surface;
-EGLContext context;
+EGLDisplay display=EGL_NO_DISPLAY;
+EGLSurface surface=EGL_NO_SURFACE;
+EGLContext context=EGL_NO_CONTEXT;
 EGLNativeWindowType nativeWindow;
+
+/// <summary>
+/// 创建窗口表面的候选配置：可渲染 OpenGL ES 3.x、RGBA8888、深度 24、模板 8
+/// </summary>
+static const EGLint surface_attribs[]={
+    EGL_SURFACE_TYPE,EGL_WINDOW_BIT,//声明该配置可用于创建：窗口表面
+    EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT_KHR, // 请求OpenGL ES 3.x
+    EGL_RED_SIZE,8,
+    EGL_GREEN_SIZE,8,
+    EGL_BLUE_SIZE,8,
+    EGL_ALPHA_SIZE,8,
+    EGL_DEPTH_SIZE,24,
+    EGL_STENCIL_SIZE,8,//指定模板缓冲区的位深度
+    EGL_NONE
+};
+#if defined(_WIN32)
+// ANGLE 平台扩展常量：部分 EGL 头文件不提供 eglext_angle.h，这里按需补齐
+#ifndef EGL_PLATFORM_ANGLE_ANGLE
+#define EGL_PLATFORM_ANGLE_ANGLE 0x3202
+#endif
+#ifndef EGL_PLATFORM_ANGLE_TYPE_ANGLE
+#define EGL_PLATFORM_ANGLE_TYPE_ANGLE 0x3203
+#endif
+#ifndef EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE
+#define EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE 0x3450
+#endif
+/// <summary>eglGetPlatformDisplayEXT 的函数指针类型（EGL_EXT_platform_base），调用约定与 EGL 保持一致</summary>
+typedef EGLDisplay (EGLAPIENTRY *PFN_getPlatformDisplayEXT)(EGLenum,void*,const EGLint*);
+#endif
 struct General_Processor{
     void first_click(ivec2 pos=player.ms[0].this_pos){//鼠标左键/第一根手指按下
         if(stage.error.wait()){
@@ -22,15 +51,14 @@ struct General_Processor{
             }
             if(click_UI.interact(pos))return;
             if(player.mode!=gamemode::creative)return;
-            auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,0,0);
-            if(block_pos){
+            
 #ifdef _WIN32//挖掘鼠标指向的方块
-                chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
+            auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,0,0);
+            if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
 #elif defined(__ANDROID__)//将鼠标指向的方块设置为方块
-                block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,1,0);
-                chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
+            auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,1,0);
+            if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
 #endif
-            }
         }
         else if(stage.page==Page::search){
             if(stage.search.message.wait()){
@@ -52,52 +80,182 @@ struct General_Processor{
     }
     void second_click(){//鼠标右键/第二根手指按下
         if(stage.page!=Page::world||player.mode!=gamemode::creative)return;
-        auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,1,0);
-        if(block_pos){
 #ifdef _WIN32//将鼠标指向的方块设置为方块
-            chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
+        auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,1,0);
+        if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
 #elif defined(__ANDROID__)// 挖掘鼠标指向的方块
-            block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,0,0);
-            chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
+        auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,0,0);
+        if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
 #endif
-        }
     }
 }gp;
-void EGL_init(EGLNativeWindowType nativeWindow,EGLNativeDisplayType nativeDisplay){
-    display=eglGetDisplay(nativeDisplay);
-    eglInitialize(display,nullptr,nullptr);
-    eglBindAPI(EGL_OPENGL_ES_API);
-
-    EGLint surface_attribs[]={
-        EGL_SURFACE_TYPE,EGL_WINDOW_BIT,//声明该配置可用于创建：窗口表面
-        EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT_KHR, // 请求OpenGL ES 3.x
-        EGL_RED_SIZE,8,
-        EGL_GREEN_SIZE,8,
-        EGL_BLUE_SIZE,8,
-        EGL_ALPHA_SIZE,8,
-        EGL_DEPTH_SIZE,24,
-        EGL_STENCIL_SIZE,8,//指定模板缓冲区的位深度
-        EGL_NONE
-    };
-    EGLint configs_size;
-    EGLConfig configs;
-    eglChooseConfig(display,surface_attribs,&configs,1,&configs_size);
-    surface=eglCreateWindowSurface(display,configs,nativeWindow,nullptr);
-
-    EGLint context_attribs[]={
-        //EGL_CONTEXT_CLIENT_VERSION,3,//请求OpenGL ES 3.0上下文
-        EGL_CONTEXT_MAJOR_VERSION,3,  // 请求主版本 3
-        EGL_CONTEXT_MINOR_VERSION,1,  // 请求次版本 1 (即 ES 3.1)
-        EGL_NONE
-    };
-    context=eglCreateContext(display,configs,EGL_NO_CONTEXT,context_attribs);
-    eglMakeCurrent(display,surface,surface,context);//绑定上下文
-
+/// <summary>
+/// 取得并初始化一个可用的 EGLDisplay
+/// </summary>
+/// <param name="nativeDisplay">原生 display 句柄</param>
+/// <param name="angleVulkan">为 true 时优先通过 ANGLE 平台接口申请 Vulkan 后端，失败自动退回默认后端</param>
+/// <returns>初始化成功的 EGLDisplay；全部尝试失败时返回 EGL_NO_DISPLAY</returns>
+static EGLDisplay open_display(EGLNativeDisplayType nativeDisplay,bool angleVulkan){
+#if defined(_WIN32)
+    if(angleVulkan){
+        // 动态取扩展入口，避免对 EGL_EXT_platform_base 产生链接期依赖
+        auto getPlatformDisplay=reinterpret_cast<PFN_getPlatformDisplayEXT>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
+        if(getPlatformDisplay){
+            const EGLint attribs[]={
+                EGL_PLATFORM_ANGLE_TYPE_ANGLE,EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
+                EGL_NONE
+            };
+            EGLDisplay angle_display=getPlatformDisplay(EGL_PLATFORM_ANGLE_ANGLE,nativeDisplay,attribs);
+            if(angle_display!=EGL_NO_DISPLAY){
+                if(eglInitialize(angle_display,nullptr,nullptr))return angle_display;
+                // 失败点2：ANGLE 编入了 Vulkan 后端但系统缺 Vulkan 运行库（如 vulkan-1.dll），
+                // display 虽已取出却不可用，必须先终止它再整体回退到默认后端
+                eglTerminate(angle_display);
+            }
+            // 失败点1：该 ANGLE 版本未编译 Vulkan 后端，platform 不被识别（返回 EGL_BAD_PARAMETER）
+            (void)eglGetError();
+        }
+    }
+#else
+    (void)angleVulkan;
+#endif
+    EGLDisplay default_display=eglGetDisplay(nativeDisplay);
+    if(default_display==EGL_NO_DISPLAY){
+        (void)eglGetError();
+        return EGL_NO_DISPLAY;
+    }
+    if(!eglInitialize(default_display,nullptr,nullptr)){
+        eglTerminate(default_display);
+        (void)eglGetError();
+        return EGL_NO_DISPLAY;
+    }
+    return default_display;
 }
+
+/// <summary>
+/// 在已初始化的 display 上创建 config、窗口表面与上下文，并绑定为当前上下文。
+/// 失败时会销毁本函数内已创建的资源，保证调用方可以整体回退到下一档而不残留资源。
+/// </summary>
+/// <param name="d">已完成 eglInitialize 的 display</param>
+/// <param name="win">原生窗口句柄</param>
+/// <param name="versions">依次尝试的 (主版本,次版本) 列表</param>
+/// <param name="count">版本列表长度</param>
+/// <returns>成功时全局 display/surface/context 均已就绪并已绑定为当前上下文</returns>
+static bool init_on_display(EGLDisplay d,EGLNativeWindowType win,const EGLint (*versions)[2],int count){
+    EGLint config_count=0;
+    EGLConfig config=nullptr;
+    if(!eglChooseConfig(d,surface_attribs,&config,1,&config_count)||config_count==0){
+        cout<<"eglChooseConfig failed, eglGetError=0x"<<hex<<eglGetError()<<dec<<endl;
+        return false;
+    }
+    EGLSurface new_surface=eglCreateWindowSurface(d,config,win,nullptr);
+    if(new_surface==EGL_NO_SURFACE){
+        cout<<"eglCreateWindowSurface failed, eglGetError=0x"<<hex<<eglGetError()<<dec<<endl;
+        (void)eglGetError();
+        return false;
+    }
+    for(int i=0;i<count;++i){
+        const EGLint attribs[]={
+            EGL_CONTEXT_MAJOR_VERSION,versions[i][0],
+            EGL_CONTEXT_MINOR_VERSION,versions[i][1],
+            EGL_NONE
+        };
+        EGLContext new_context=eglCreateContext(d,config,EGL_NO_CONTEXT,attribs);
+        if(new_context!=EGL_NO_CONTEXT){
+            if(eglMakeCurrent(d,new_surface,new_surface,new_context)){
+                display=d; surface=new_surface; context=new_context;
+                // 记录实际拿到的次版本号：驱动可能给出低于请求值的上下文，
+                // 后续性能优化必须以此为准，不能用请求值代替
+                GLint minor=0;
+                glGetIntegerv(GL_MINOR_VERSION,&minor);
+                if(minor<=0){
+                    // 驱动未实现 GL_MINOR_VERSION 时，退化为解析 "OpenGL ES 3.x" 中的小版本数字
+                    const GLubyte* raw=glGetString(GL_VERSION);
+                    string ver=raw?reinterpret_cast<const char*>(raw):"";
+                    size_t dot=ver.find('.');
+                    if(dot!=string::npos&&dot+1<ver.size()&&ver[dot+1]>='0'&&ver[dot+1]<='9')
+                        minor=ver[dot+1]-'0';
+                }
+                GLES_minor_version=minor>0?minor:0;
+                return true;
+            }
+            eglDestroyContext(d,new_context);
+        }
+        // 读掉 sticky 错误，避免上一档的失败状态污染下一档的判断
+        (void)eglGetError();
+    }
+    eglDestroySurface(d,new_surface);
+    (void)eglGetError();
+    return false;
+}
+
+/// <summary>
+/// 初始化 EGL 上下文。按候选档位依次尝试，任一档失败则丢弃该档全部资源后整体回退。
+/// Windows：ANGLE Vulkan 后端 + ES 3.2，失败回退默认后端 + ES 3.1；
+/// Android：默认后端下依次尝试 ES 3.2 → ES 3.1（最低 3.1，不回退到 3.0）。
+/// </summary>
+/// <param name="nativeWindow">原生窗口句柄</param>
+/// <param name="nativeDisplay">原生 display 句柄</param>
+/// <returns>成功返回 true；失败返回 false，调用方不得再调用任何 GL 函数</returns>
+bool EGL_init(EGLNativeWindowType nativeWindow,EGLNativeDisplayType nativeDisplay){
+    static const EGLint versions_32[][2]={{3,2}};
+    static const EGLint versions_31[][2]={{3,1}};
+    static const EGLint versions_32_31[][2]={{3,2},{3,1}};
+
+    /// 一个候选项：如何取得 display，以及该档要尝试的客户端版本
+    struct Candidate{
+        bool angleVulkan;            ///< 是否优先申请 ANGLE Vulkan 后端
+        const EGLint (*versions)[2]; ///< 该档依次尝试的客户端版本列表
+        int count;                   ///< 版本数量
+    };
+#if defined(_WIN32)
+    const Candidate candidates[]={
+        {true, versions_32,1},//第 1 档：显式申请 Vulkan 后端，只要 ES 3.2
+        {false,versions_31,1},//第 2 档：默认后端 + ES 3.1（已验证可行）
+    };
+#elif defined(__ANDROID__)
+    const Candidate candidates[]={
+        {false,versions_32_31,2},//不指定引擎，直接尝试 3.2 → 3.1
+    };
+#else
+    const Candidate candidates[]={
+        {false,versions_31,1},
+    };
+#endif
+
+    for(const Candidate& candidate:candidates){
+        EGLDisplay new_display=open_display(nativeDisplay,candidate.angleVulkan);
+        if(new_display==EGL_NO_DISPLAY)continue;
+        if(eglBindAPI(EGL_OPENGL_ES_API)==EGL_FALSE){
+            cout<<"eglBindAPI failed, eglGetError=0x"<<hex<<eglGetError()<<dec<<endl;
+            eglTerminate(new_display);
+            (void)eglGetError();
+            continue;
+        }
+        if(init_on_display(new_display,nativeWindow,candidate.versions,candidate.count))return true;
+        // 本档失败：surface 已由 init_on_display 销毁，这里只需丢弃 display（整体回退）
+        eglTerminate(new_display);
+        (void)eglGetError();
+    }
+    return false;
+}
+
+/// <summary>
+/// 释放 EGL 资源。对回退路径上可能残留的 NO_* 状态安全跳过，结束后重置全局句柄。
+/// </summary>
 void EGL_destroy() {
-    eglDestroySurface(display,surface);
-    eglDestroyContext(display,context);
-    eglTerminate(display);
+    if(display!=EGL_NO_DISPLAY){
+        if(context!=EGL_NO_CONTEXT){
+            // 先解绑当前上下文，否则部分实现会拒绝销毁仍为 current 的对象
+            eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+            eglDestroyContext(display,context);
+        }
+        if(surface!=EGL_NO_SURFACE)eglDestroySurface(display,surface);
+        eglTerminate(display);
+    }
+    display=EGL_NO_DISPLAY;
+    surface=EGL_NO_SURFACE;
+    context=EGL_NO_CONTEXT;
 }
 #ifdef _WIN32
 #include <Windows.h>
@@ -237,6 +395,10 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
         case 'A':case 'a':player.a_pressing=false; break;
         case 'S':case 's':player.s_pressing=false; break;
         case 'D':case 'd':player.d_pressing=false; break;
+        case VK_OEM_2/*主键盘'/'*/:case VK_DIVIDE/*小键盘'/'*/:{
+            stage.world.chat_text.write("/");
+			[[fallthrough]];
+        }
         case 'T':case 't':{
 			start_text_input(stage.world.chat_text.get());
             break;
@@ -322,6 +484,7 @@ void renderFrame(bool interact){
 }
 int main(){
     try{
+        //eglSwapInterval(display,0);
         //SetConsoleOutputCP(CP_UTF8);
         //#ifdef _WIN32
         // 获取当前应用程序的实例句柄
@@ -348,7 +511,9 @@ int main(){
         //#endif
 
 
-        EGL_init(nativeWindow,nativeDisplay);
+        // 上下文创建失败时必须停止后续 GL 调用，否则会在无当前上下文时触发访问冲突
+        if(!EGL_init(nativeWindow,nativeDisplay))
+            throw runtime_error("EGL 初始化失败：无法创建可用的 OpenGL ES 上下文");
         IME.init(nativeWindow);
         const GLubyte* version=glGetString(GL_VERSION);
         cout<<"OpenGL ES Version: "<<version<<endl;
@@ -378,8 +543,10 @@ int main(){
         EGL_destroy();
     }
     catch(const exception& e) {
-        cerr<<"发生异常: "<<e.what()<<endl;
+        Error("发生异常: "+string(e.what()));
+#ifdef _DEBUG
         while(1){}
+#endif
     }
 }
 #elif defined(__ANDROID__)
@@ -496,7 +663,11 @@ static void onAppCmd(struct android_app* app,int32_t cmd) {
         switch(cmd) {
         case APP_CMD_INIT_WINDOW:
             if(app->window!=nullptr) {
-                EGL_init(app->window,EGL_DEFAULT_DISPLAY);
+                // 初始化失败时不能置 g_initialized 或调用 GL，否则渲染阶段会访问空上下文
+                if(!EGL_init(app->window,EGL_DEFAULT_DISPLAY)){
+                    EGL_destroy();
+                    break;
+                }
                 g_initialized=true;
                 const GLubyte* version=glGetString(GL_VERSION);
 

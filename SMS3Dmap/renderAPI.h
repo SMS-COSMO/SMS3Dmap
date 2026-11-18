@@ -100,9 +100,9 @@ void ErrorCheck(function<void(GLint,GLenum,GLint*)> Getiv,
 string readShaderFile(const string& filename){
 #ifdef __ANDROID__
     // 从 assets 加载
-    return loadTextAsset(("shader/"+filename).c_str());
+    return loadTextAsset(("shaders/"+filename).c_str());
 #else
-    ifstream file(fs::path("shader")/fs::path(filename));
+    ifstream file(fs::path("shaders")/fs::path(filename));
     if(!file.is_open())throw runtime_error("无法打开着色器文件");
     return string((istreambuf_iterator<char>(file)),istreambuf_iterator<char>());// 使用迭代器构造字符串
 #endif
@@ -340,7 +340,41 @@ private:
         }
         return true;
     }
+    // 轻量环形计时器：每帧记录一次，每 60 帧输出一行统计到 stderr
+    struct BufTimer {
+        static constexpr int N=300;
+        std::array<double,N> ms{};   // 单位：毫秒
+        int idx=0,cnt=0;
+        const char* name;
 
+        explicit BufTimer(const char* n): name(n) {}
+
+        void push(double v) {
+            ms[idx]=v;
+            idx=(idx+1)%N;
+            if(++cnt%60==0) report();
+        }
+
+        void report() {
+            int m=(cnt<N)?cnt:N;
+            double sum=0,mx=0;
+            for(int i=0; i<m; ++i) { sum+=ms[i]; if(ms[i]>mx) mx=ms[i]; }
+            std::fprintf(stderr,"[%s] avg=%.2fms max=%.2fms (n=%d)\n",
+                name,sum/m,mx,m);
+        }
+    };
+
+    // 一次计时的 RAII 包装
+    struct ScopedTime {
+        std::chrono::steady_clock::time_point t0;
+        BufTimer& sink;
+        ScopedTime(BufTimer& s): t0(std::chrono::steady_clock::now()),sink(s) {}
+        ~ScopedTime() {
+            auto dt=std::chrono::steady_clock::now()-t0;
+            sink.push(std::chrono::duration<double,std::milli>(dt).count());
+        }
+    };
+    BufTimer t_opaque{"opaque"},t_inst{"inst"},t_trans{"trans"};
 public:
     int init()// 初始化函数：创建着色器程序并设置渲染状态
     {
@@ -394,9 +428,11 @@ public:
         glUniform1i(textureLoc,0);  // 使用纹理单元0
 
         //接下来进行测试：总渲染区块数为625，程序开始30秒后，CPU端停止计算区块或GPU停止渲染
-        //测试结束。结果：只关闭GPU端，发现帧率仍然为60，说明CPU端几乎不耗时；
-        //只关闭CPU端，发现帧率不变，仍然只有30左右，说明GPU为性能瓶颈
-
+        //接下来进行新的测试：程序开始15秒后，CPU端停止计算与上传区块，GPU端继续渲染：
+		//static auto start=chrono::steady_clock::now();
+		//bool time_over=duration_cast<chrono::seconds>(chrono::steady_clock::now()-start).count()>30;
+        //if(time_over)stage.world.message.set("time_over");
+        //if(true){
         ChunksFaces.CacheFaces();  // 更新面缓存（如果需要）
 
         unordered_map<ivec2,bool> visible;
@@ -465,18 +501,28 @@ public:
                 }
             }
         }
-
+        //}
         glBindBuffer(GL_ARRAY_BUFFER,VBO);
         if(!m_batchOpaque.empty()){//绘制普通方块
-            glBufferData(GL_ARRAY_BUFFER,m_batchOpaque.size()*sizeof(GPUFace),
-                m_batchOpaque.data(),GL_DYNAMIC_DRAW);
+            //{
+                //ScopedTime _(t_opaque);
+                size_t bytes=m_batchOpaque.size()*sizeof(GPUFace);
+                glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);      // orphan
+                glBufferData(GL_ARRAY_BUFFER,bytes,m_batchOpaque.data(),GL_DYNAMIC_DRAW);
+                //glFinish();
+            //}
             glUniform1i(mode_loc,0);//不透明渲染模式
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchOpaque.size());
         }
 
         if(!m_batchInstance.empty()){//绘制实例方块
-            glBufferData(GL_ARRAY_BUFFER,m_batchInstance.size()*sizeof(GPUFace),
-                m_batchInstance.data(),GL_DYNAMIC_DRAW);
+            //{
+                //ScopedTime _(t_inst);
+                size_t bytes=m_batchInstance.size()*sizeof(GPUFace);
+                glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);
+                glBufferSubData(GL_ARRAY_BUFFER,0,bytes,m_batchInstance.data());
+                //glFinish();
+            //}
             glUniform1i(mode_loc,0);
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchInstance.size());
         }
@@ -484,8 +530,13 @@ public:
         glDepthMask(GL_FALSE);
         glDisable(GL_CULL_FACE);
         if(!m_batchTransparent.empty()){
-            glBufferData(GL_ARRAY_BUFFER,m_batchTransparent.size()*sizeof(GPUFace),
-                m_batchTransparent.data(),GL_DYNAMIC_DRAW);
+            //{
+                //ScopedTime _(t_trans);
+                size_t bytes=m_batchTransparent.size()*sizeof(GPUFace);
+                glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);
+                glBufferSubData(GL_ARRAY_BUFFER,0,bytes,m_batchTransparent.data());
+                //glFinish();
+            //}
             glUniform1i(mode_loc,1);//透明渲染模式
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchTransparent.size());
         }
@@ -933,7 +984,7 @@ public:
             if(FT_Set_Pixel_Sizes(face,0,char_height))throw runtime_error("无法设置像素大小");
 
             glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max_texture_size);
-            printf("Max texture size: %d\n",max_texture_size);
+            //printf("Max texture size: %d\n",max_texture_size);
             atlas_width=max_texture_size;
             //max_glyph_height=atlas_height=face->size->metrics.height>>6;
             atlas_height=face->size->metrics.height>>6;//face->size->metrics.height>>6
@@ -2119,7 +2170,7 @@ public:
             draw(Primitive::text_2D,{-window_width/2+pad*2,second_y},
                 pos_data,height,vec4{0.0,0.0,0.0,1.0},1); //显示坐标
 
-            if(region_inited){//高亮信息显示
+            if(false&&region_inited){//高亮信息显示
                 string information;
                 if(stage.world.navigating){
  				   size_t remain=0;
@@ -2141,8 +2192,9 @@ public:
             }
 
             if(player.mode==gamemode::creative){//绘制准心
-                draw(Primitive::lines_2D,{pair{-10,0},pair{10,0}},{1,1,1,-1});
-                draw(Primitive::lines_2D,{pair{0,-10},pair{0,10}},{1,1,1,-1});
+                int r=pad*2;
+                draw(Primitive::lines_2D,{pair{-r,0},pair{r,0}},{1,1,1,-1});
+                draw(Primitive::lines_2D,{pair{0,-r},pair{0,r}},{1,1,1,-1});
             }
         });
 
@@ -2472,7 +2524,7 @@ public:
                     }
                 }
                 else if(contains(pos.x,data.tp_rx-data.tp_dx,data.tp_rx)){//传送
-                    player.position=locations[k].pos;
+                    player.position=vec3(locations[k].pos)+vec3(0.5,0,0.5);
                     stage.page=Page::world;
                     string id=convert_encoding(locations[k].id,UTF_8);
                     string name=convert_encoding(locations[k].name,UTF_8);
@@ -3245,6 +3297,7 @@ void Draw(bool interact=true){
             sky_color=vec3(0.941,1,1)*(stage.settings.sky_follow_time?GetCurrentSkyBrightness():1.0);
             user_data.save();
             last_save=chrono::steady_clock::now();
+            //cout<<FPS.get()<<endl;
         }
 
         tr.frame_begin();//每帧开始集成异步完成的字形

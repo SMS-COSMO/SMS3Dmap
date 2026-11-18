@@ -21,7 +21,7 @@ unordered_map<string,BlockType>block_transform_map={
 	identity(polished_andesite)
 	identity(smooth_stone_slab)
 	identity(water)
-	{"polished_deepslate_slab",BlockType::roof},
+	{"polished_deepslate_slab",BlockType::polished_deepslate_slab},
 	{"barrel",BlockType::brown_block},
 	{"yellow_shulker_box",BlockType::yellow_block},
 	{"lime_shulker_box",BlockType::green_block},

@@ -46,7 +46,7 @@ def get_sv(block):
         elif slab_type == 'top':
             return 1
         elif slab_type == 'double':
-            return 3
+            return 2
         else:
             raise ValueError(f"未知的半砖类型: '{slab_type}'，方块: {block.id}")
             
@@ -72,8 +72,6 @@ def get_sv(block):
             dir_val = facing_map[facing]
             half_val = half_map[half]
             shape_val = shape_map[shape]
-            if half_val!=0 or shape_val!=0:
-                print(f"方块 {block.id} : {half_val};{shape_val}。实际属性: {props}")
         except KeyError as e:
             raise KeyError(f"方块 {block.id} 包含无法识别的属性值: {e}。实际属性: {props}")
             

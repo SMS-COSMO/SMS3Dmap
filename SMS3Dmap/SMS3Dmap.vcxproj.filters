@@ -97,48 +97,55 @@
     <None Include="开发任务.md">
       <Filter>开发日志</Filter>
     </None>
-    <None Include="shader\2Dline.frag">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\2Dline.vert">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\2Dpolygon.vert">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\2Drounded_rectangle.frag">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\2Drounded_rectangle.vert">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\2Dtext.frag">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\2Dtext.vert">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\3DFace.frag">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\3DFace.vert">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\3Dline.frag">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\3Dline.vert">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\3Dpolygon.vert">
-      <Filter>着色器</Filter>
-    </None>
-    <None Include="shader\polygon.frag">
-      <Filter>着色器</Filter>
-    </None>
     <None Include="README.md">
       <Filter>开发日志</Filter>
     </None>
+    <None Include="shaders\2Dline.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Dline.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Dpolygon.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Drectangle.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Drectangle.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Drounded_rectangle.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Drounded_rectangle.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Dtext.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Dtext.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\3DFace.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\3DFace.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\3Dline.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\3Dline.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\3Dpolygon.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\polygon.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="packages.config" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="SMS3Dmap.rc">

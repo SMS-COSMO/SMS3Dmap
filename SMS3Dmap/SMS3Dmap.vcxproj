@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="..\packages\libcpr.1.15.1\build\native\libcpr.props" Condition="Exists('..\packages\libcpr.1.15.1\build\native\libcpr.props')" />
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
       <Configuration>Debug</Configuration>
@@ -182,11 +183,15 @@
     <ClCompile Include="MC地图转换程序.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">false</ExcludedFromBuild>
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</ExcludedFromBuild>
     </ClCompile>
     <ClCompile Include="smol-atlas.cpp" />
     <ClCompile Include="SMS3Dmap.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</ExcludedFromBuild>
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">true</ExcludedFromBuild>
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</ExcludedFromBuild>
     </ClCompile>
     <ClCompile Include="字符串字面量统计器.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
@@ -194,20 +199,23 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <None Include="packages.config" />
     <None Include="README.md" />
-    <None Include="shader\2Dline.frag" />
-    <None Include="shader\2Dline.vert" />
-    <None Include="shader\2Dpolygon.vert" />
-    <None Include="shader\2Drounded_rectangle.frag" />
-    <None Include="shader\2Drounded_rectangle.vert" />
-    <None Include="shader\2Dtext.frag" />
-    <None Include="shader\2Dtext.vert" />
-    <None Include="shader\3DFace.frag" />
-    <None Include="shader\3DFace.vert" />
-    <None Include="shader\3Dline.frag" />
-    <None Include="shader\3Dline.vert" />
-    <None Include="shader\3Dpolygon.vert" />
-    <None Include="shader\polygon.frag" />
+    <None Include="shaders\2Dline.frag" />
+    <None Include="shaders\2Dline.vert" />
+    <None Include="shaders\2Dpolygon.vert" />
+    <None Include="shaders\2Drectangle.frag" />
+    <None Include="shaders\2Drectangle.vert" />
+    <None Include="shaders\2Drounded_rectangle.frag" />
+    <None Include="shaders\2Drounded_rectangle.vert" />
+    <None Include="shaders\2Dtext.frag" />
+    <None Include="shaders\2Dtext.vert" />
+    <None Include="shaders\3DFace.frag" />
+    <None Include="shaders\3DFace.vert" />
+    <None Include="shaders\3Dline.frag" />
+    <None Include="shaders\3Dline.vert" />
+    <None Include="shaders\3Dpolygon.vert" />
+    <None Include="shaders\polygon.frag" />
     <None Include="开发任务.md" />
   </ItemGroup>
   <ItemGroup>
@@ -221,5 +229,13 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
+    <Import Project="..\packages\libcpr.1.15.1\build\native\libcpr.targets" Condition="Exists('..\packages\libcpr.1.15.1\build\native\libcpr.targets')" />
   </ImportGroup>
+  <Target Name="EnsureNuGetPackageBuildImports" BeforeTargets="PrepareForBuild">
+    <PropertyGroup>
+      <ErrorText>这台计算机上缺少此项目引用的 NuGet 程序包。使用“NuGet 程序包还原”可下载这些程序包。有关更多信息，请参见 http://go.microsoft.com/fwlink/?LinkID=322105。缺少的文件是 {0}。</ErrorText>
+    </PropertyGroup>
+    <Error Condition="!Exists('..\packages\libcpr.1.15.1\build\native\libcpr.props')" Text="$([System.String]::Format('$(ErrorText)', '..\packages\libcpr.1.15.1\build\native\libcpr.props'))" />
+    <Error Condition="!Exists('..\packages\libcpr.1.15.1\build\native\libcpr.targets')" Text="$([System.String]::Format('$(ErrorText)', '..\packages\libcpr.1.15.1\build\native\libcpr.targets'))" />
+  </Target>
 </Project>
