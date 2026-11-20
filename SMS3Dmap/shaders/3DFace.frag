@@ -32,7 +32,11 @@ void main(){
     vec4 color=textureGrad(textureSampler,uv,grad_x,grad_y);
     
     if(mode==0){
-        if(color.a<0.99) discard;
-    }else if(color.a>=0.99) discard;
+        //if(color.a<0.99) discard;
+    }else if(mode==1){
+        if(color.a<0.004) discard;
+    }else{
+        //if(color.a<0.004) discard;
+    }
     fragColor=color;
 }

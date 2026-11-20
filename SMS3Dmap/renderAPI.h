@@ -204,7 +204,23 @@ private:
     GLint mode_loc;//渲染模式
     GLuint VAO;
     GLuint VBO=0;
-    vector<GPUFace> m_batchOpaque,m_batchTransparent,m_batchInstance;
+    vector<GPUFace> m_batchOpaque,m_batchCutout,m_batchTranslucent;
+
+    /// @brief 扫描一层纹理的 alpha 通道，判定该方块的渲染分类
+    /// @param rgba 指向 RGBA8 像素数据，长度至少 pixels*4
+    /// @param pixels 像素总数（本项目固定为 96*16=1536）
+    /// @return 0=全不透明（普通方块）；1=cutout（alpha 仅含 0 与 255 且存在透明像素）；
+    ///         2=translucent（alpha 含 0~255 之间的任意中间值）
+    /// @note 只读内存且无异常路径；一旦遇到中间值立即返回，多数方块无需扫完整层。
+    static int ClassifyAlpha(const uint8_t* rgba,int pixels){
+        bool hasZero=false;
+        for(int p=0;p<pixels;p++){
+            const uint8_t a=rgba[p*4+3];// A 固定位于每像素第 4 字节
+            if(a!=0&&a!=255)return 2;// 出现半透明像素即可定论，提前剪枝退出
+            if(a==0)hasZero=true;
+        }
+        return hasZero?1:0;// 仅 0/255 且出现过透明 → cutout；否则全不透明
+    }
 
     void LoadTextureArray(){
         const int layer_w=96;                 // 6 面 × 16px
@@ -260,6 +276,10 @@ private:
             else{
                 if(width!=96||height!=16)
                     throw runtime_error("错误：纹理尺寸不正确，必须为96x16");
+                // 依据 alpha 分布自动归类：仅含 0/255 且有透明像素 → cutout；含中间值 → translucent
+                const int alphaClass=ClassifyAlpha(data,layer_w*layer_h);
+                if(alphaClass==1)cutout_block.insert(i);
+                else if(alphaClass==2)translucent_block.insert(i);
                 // PNG 里本身就已经是 6 个面横向排列的 96×16，直接整层上传
                 glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,
                     layer_w,layer_h,1,
@@ -267,10 +287,14 @@ private:
                 stbi_image_free(data);
             }
         }
+		//cout<<cutout_block.contains(BlockType::acacia_log)<<endl<<translucent_block.contains(BlockType::acacia_log)<<endl;
 
         // 逐层独立生成 mipmap
         glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
         glBindTexture(GL_TEXTURE_2D_ARRAY,0);
+
+        // 纹理 alpha 分类已完成，放行等待中的区块计算线程
+        if(!textures_classified.exchange(true))textures_ready.release();
     }
 
     // 定义平面结构
@@ -436,7 +460,7 @@ public:
         ChunksFaces.CacheFaces();  // 更新面缓存（如果需要）
 
         unordered_map<ivec2,bool> visible;
-        size_t totalOpaque=0,totalTransparent=0,totalInstance=0;
+        size_t totalOpaque=0,totalCutout=0,totalTranslucent=0;
         {
             lock_guard<mutex> lock(ChunksFaces.changing);
             for(const auto& chunk_coord:ChunksFaces.calculated){
@@ -446,17 +470,17 @@ public:
 
                 const auto& faces=it->second;
                 totalOpaque+=faces[0].size();
-                totalTransparent+=faces[1].size();
-                totalInstance+=faces[2].size();
+                totalCutout+=faces[1].size();
+                totalTranslucent+=faces[2].size();
             }
         }
         m_batchOpaque.clear();
-        m_batchTransparent.clear();
-        m_batchInstance.clear();
+        m_batchCutout.clear();
+        m_batchTranslucent.clear();
 
-        m_batchOpaque.reserve(totalOpaque+totalTransparent);
-        m_batchTransparent.reserve(totalTransparent);
-        m_batchInstance.reserve(totalInstance);
+        m_batchOpaque.reserve(totalOpaque);
+        m_batchCutout.reserve(totalCutout);
+        m_batchTranslucent.reserve(totalTranslucent);
 
         {//合并全部方块面
             lock_guard<mutex> lock(ChunksFaces.changing);
@@ -478,67 +502,54 @@ public:
                     memcpy(m_batchOpaque.data()+oldSize,faces[0].data(),
                         faces[0].size()*sizeof(GPUFace));
                 }
-                // 拷贝透明面 (faces[1])
+                // 拷贝 cutout 面 (faces[1])
                 if(!faces[1].empty()){
-                    //使用双Pass策略渲染透明面的不透明部分
-                    size_t oldSize=m_batchOpaque.size();
-                    m_batchOpaque.resize(oldSize+faces[1].size());
-                    memcpy(m_batchOpaque.data()+oldSize,faces[1].data(),
-                        faces[1].size()*sizeof(GPUFace));
-
-                    //第二个Pass渲染透明面的半透明部分
-                    oldSize=m_batchTransparent.size();
-                    m_batchTransparent.resize(oldSize+faces[1].size());
-                    memcpy(m_batchTransparent.data()+oldSize,faces[1].data(),
+                    size_t oldSize=m_batchCutout.size();
+                    m_batchCutout.resize(oldSize+faces[1].size());
+                    memcpy(m_batchCutout.data()+oldSize,faces[1].data(),
                         faces[1].size()*sizeof(GPUFace));
                 }
-                // 拷贝实例面 (faces[2])
+                // 拷贝 translucent 面 (faces[2])
                 if(!faces[2].empty()){
-                    size_t oldSize=m_batchInstance.size();
-                    m_batchInstance.resize(oldSize+faces[2].size());
-                    memcpy(m_batchInstance.data()+oldSize,faces[2].data(),
+                    size_t oldSize=m_batchTranslucent.size();
+                    m_batchTranslucent.resize(oldSize+faces[2].size());
+                    memcpy(m_batchTranslucent.data()+oldSize,faces[2].data(),
                         faces[2].size()*sizeof(GPUFace));
                 }
             }
         }
         //}
         glBindBuffer(GL_ARRAY_BUFFER,VBO);
-        if(!m_batchOpaque.empty()){//绘制普通方块
-            //{
-                //ScopedTime _(t_opaque);
-                size_t bytes=m_batchOpaque.size()*sizeof(GPUFace);
-                glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);      // orphan
-                glBufferData(GL_ARRAY_BUFFER,bytes,m_batchOpaque.data(),GL_DYNAMIC_DRAW);
-                //glFinish();
-            //}
+        // Pass 1：不透明方块 —— 原有配置不变（每帧显式重置，修复旧代码 CULL_FACE 未恢复的泄漏）
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glEnable(GL_CULL_FACE);
+        if(!m_batchOpaque.empty()){
+            size_t bytes=m_batchOpaque.size()*sizeof(GPUFace);
+            glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);      // orphan
+            glBufferData(GL_ARRAY_BUFFER,bytes,m_batchOpaque.data(),GL_DYNAMIC_DRAW);
             glUniform1i(mode_loc,0);//不透明渲染模式
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchOpaque.size());
         }
 
-        if(!m_batchInstance.empty()){//绘制实例方块
-            //{
-                //ScopedTime _(t_inst);
-                size_t bytes=m_batchInstance.size()*sizeof(GPUFace);
-                glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);
-                glBufferSubData(GL_ARRAY_BUFFER,0,bytes,m_batchInstance.data());
-                //glFinish();
-            //}
-            glUniform1i(mode_loc,0);
-            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchInstance.size());
+        // Pass 2：cutout —— 禁用面剔除，保留深度写入与深度测试
+        glDisable(GL_CULL_FACE);
+        if(!m_batchCutout.empty()){
+            size_t bytes=m_batchCutout.size()*sizeof(GPUFace);
+            glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);      // orphan
+            glBufferData(GL_ARRAY_BUFFER,bytes,m_batchCutout.data(),GL_DYNAMIC_DRAW);
+            glUniform1i(mode_loc,1);//丢弃全透明像素
+            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchCutout.size());
         }
 
+        // Pass 3：translucent —— 禁用面剔除与深度写入，保留深度测试
         glDepthMask(GL_FALSE);
-        glDisable(GL_CULL_FACE);
-        if(!m_batchTransparent.empty()){
-            //{
-                //ScopedTime _(t_trans);
-                size_t bytes=m_batchTransparent.size()*sizeof(GPUFace);
-                glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);
-                glBufferSubData(GL_ARRAY_BUFFER,0,bytes,m_batchTransparent.data());
-                //glFinish();
-            //}
-            glUniform1i(mode_loc,1);//透明渲染模式
-            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchTransparent.size());
+        if(!m_batchTranslucent.empty()){
+            size_t bytes=m_batchTranslucent.size()*sizeof(GPUFace);
+            glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);      // orphan
+            glBufferData(GL_ARRAY_BUFFER,bytes,m_batchTranslucent.data(),GL_DYNAMIC_DRAW);
+            glUniform1i(mode_loc,2);//完整绘制
+            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchTranslucent.size());
         }
 
         glDepthMask(GL_TRUE);
@@ -2170,7 +2181,7 @@ public:
             draw(Primitive::text_2D,{-window_width/2+pad*2,second_y},
                 pos_data,height,vec4{0.0,0.0,0.0,1.0},1); //显示坐标
 
-            if(false&&region_inited){//高亮信息显示
+            if(region_inited){//高亮信息显示
                 string information;
                 if(stage.world.navigating){
  				   size_t remain=0;

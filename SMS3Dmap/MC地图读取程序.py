@@ -36,7 +36,8 @@ class reader:
                 cls.region = anvil.Region.from_file(cls.Chunk(cls.regionx, cls.regionz))
             cls.chunk = anvil.Chunk.from_region(cls.region, cls.chunkx % 32, cls.chunkz % 32)
         return cls.chunk.get_block(x % 16, y, z % 16)
-
+def _bit(props, direction):
+    return 1 if str(props.get(direction, 'false')).strip().lower() == 'true' else 0
 def get_sv(block):
     if block.id.endswith('_slab'):
         # 直接读取 type，如果缺失则默认为 'bottom'（原版未注明时的默认行为）
@@ -76,6 +77,13 @@ def get_sv(block):
             raise KeyError(f"方块 {block.id} 包含无法识别的属性值: {e}。实际属性: {props}")
             
         return dir_val | (half_val << 2) | (shape_val << 3)
+    # 4. 处理栅栏：只取 4 个朝向是否连接，各占一个二进制位   缩进！！
+    elif block.id.endswith('_fence'):
+        props = block.properties
+        return (_bit(props, 'north')
+            | (_bit(props, 'south') << 1)
+            | (_bit(props, 'west') << 2)
+            | (_bit(props, 'east') << 3))
     return 0
     
 try:

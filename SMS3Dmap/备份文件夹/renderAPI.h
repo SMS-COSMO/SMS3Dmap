@@ -11,6 +11,7 @@
 #include<fstream>
 #include <functional>
 #include"world_data.h"
+#include"solar_track.hpp"
 //#include"test.h"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -99,9 +100,9 @@ void ErrorCheck(function<void(GLint,GLenum,GLint*)> Getiv,
 string readShaderFile(const string& filename){
 #ifdef __ANDROID__
     // 从 assets 加载
-    return loadTextAsset(("shader/"+filename).c_str());
+    return loadTextAsset(("shaders/"+filename).c_str());
 #else
-    ifstream file(fs::path("shader")/fs::path(filename));
+    ifstream file(fs::path("shaders")/fs::path(filename));
     if(!file.is_open())throw runtime_error("无法打开着色器文件");
     return string((istreambuf_iterator<char>(file)),istreambuf_iterator<char>());// 使用迭代器构造字符串
 #endif
@@ -205,6 +206,22 @@ private:
     GLuint VBO=0;
     vector<GPUFace> m_batchOpaque,m_batchTransparent,m_batchInstance;
 
+    /// @brief 扫描一层纹理的 alpha 通道，判定该方块的渲染分类
+    /// @param rgba 指向 RGBA8 像素数据，长度至少 pixels*4
+    /// @param pixels 像素总数（本项目固定为 96*16=1536）
+    /// @return 0=全不透明（普通方块）；1=cutout（alpha 仅含 0 与 255 且存在透明像素）；
+    ///         2=translucent（alpha 含 0~255 之间的任意中间值）
+    /// @note 只读内存且无异常路径；一旦遇到中间值立即返回，多数方块无需扫完整层。
+    static int ClassifyAlpha(const uint8_t* rgba,int pixels){
+        bool hasZero=false;
+        for(int p=0;p<pixels;p++){
+            const uint8_t a=rgba[p*4+3];// A 固定位于每像素第 4 字节
+            if(a!=0&&a!=255)return 2;// 出现半透明像素即可定论，提前剪枝退出
+            if(a==0)hasZero=true;
+        }
+        return hasZero?1:0;// 仅 0/255 且出现过透明 → cutout；否则全不透明
+    }
+
     void LoadTextureArray(){
         const int layer_w=96;                 // 6 面 × 16px
         const int layer_h=16;
@@ -259,6 +276,10 @@ private:
             else{
                 if(width!=96||height!=16)
                     throw runtime_error("错误：纹理尺寸不正确，必须为96x16");
+                // 依据 alpha 分布自动归类：仅含 0/255 且有透明像素 → cutout；含中间值 → translucent
+                const int alphaClass=ClassifyAlpha(data,layer_w*layer_h);
+                if(alphaClass==1)cutout_block.insert(i);
+                else if(alphaClass==2)translucent_block.insert(i);
                 // PNG 里本身就已经是 6 个面横向排列的 96×16，直接整层上传
                 glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,
                     layer_w,layer_h,1,
@@ -339,7 +360,41 @@ private:
         }
         return true;
     }
+    // 轻量环形计时器：每帧记录一次，每 60 帧输出一行统计到 stderr
+    struct BufTimer {
+        static constexpr int N=300;
+        std::array<double,N> ms{};   // 单位：毫秒
+        int idx=0,cnt=0;
+        const char* name;
 
+        explicit BufTimer(const char* n): name(n) {}
+
+        void push(double v) {
+            ms[idx]=v;
+            idx=(idx+1)%N;
+            if(++cnt%60==0) report();
+        }
+
+        void report() {
+            int m=(cnt<N)?cnt:N;
+            double sum=0,mx=0;
+            for(int i=0; i<m; ++i) { sum+=ms[i]; if(ms[i]>mx) mx=ms[i]; }
+            std::fprintf(stderr,"[%s] avg=%.2fms max=%.2fms (n=%d)\n",
+                name,sum/m,mx,m);
+        }
+    };
+
+    // 一次计时的 RAII 包装
+    struct ScopedTime {
+        std::chrono::steady_clock::time_point t0;
+        BufTimer& sink;
+        ScopedTime(BufTimer& s): t0(std::chrono::steady_clock::now()),sink(s) {}
+        ~ScopedTime() {
+            auto dt=std::chrono::steady_clock::now()-t0;
+            sink.push(std::chrono::duration<double,std::milli>(dt).count());
+        }
+    };
+    BufTimer t_opaque{"opaque"},t_inst{"inst"},t_trans{"trans"};
 public:
     int init()// 初始化函数：创建着色器程序并设置渲染状态
     {
@@ -393,9 +448,11 @@ public:
         glUniform1i(textureLoc,0);  // 使用纹理单元0
 
         //接下来进行测试：总渲染区块数为625，程序开始30秒后，CPU端停止计算区块或GPU停止渲染
-        //测试结束。结果：只关闭GPU端，发现帧率仍然为60，说明CPU端几乎不耗时；
-        //只关闭CPU端，发现帧率不变，仍然只有30左右，说明GPU为性能瓶颈
-
+        //接下来进行新的测试：程序开始15秒后，CPU端停止计算与上传区块，GPU端继续渲染：
+		//static auto start=chrono::steady_clock::now();
+		//bool time_over=duration_cast<chrono::seconds>(chrono::steady_clock::now()-start).count()>30;
+        //if(time_over)stage.world.message.set("time_over");
+        //if(true){
         ChunksFaces.CacheFaces();  // 更新面缓存（如果需要）
 
         unordered_map<ivec2,bool> visible;
@@ -464,18 +521,28 @@ public:
                 }
             }
         }
-
+        //}
         glBindBuffer(GL_ARRAY_BUFFER,VBO);
         if(!m_batchOpaque.empty()){//绘制普通方块
-            glBufferData(GL_ARRAY_BUFFER,m_batchOpaque.size()*sizeof(GPUFace),
-                m_batchOpaque.data(),GL_DYNAMIC_DRAW);
+            //{
+                //ScopedTime _(t_opaque);
+                size_t bytes=m_batchOpaque.size()*sizeof(GPUFace);
+                glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);      // orphan
+                glBufferData(GL_ARRAY_BUFFER,bytes,m_batchOpaque.data(),GL_DYNAMIC_DRAW);
+                //glFinish();
+            //}
             glUniform1i(mode_loc,0);//不透明渲染模式
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchOpaque.size());
         }
 
         if(!m_batchInstance.empty()){//绘制实例方块
-            glBufferData(GL_ARRAY_BUFFER,m_batchInstance.size()*sizeof(GPUFace),
-                m_batchInstance.data(),GL_DYNAMIC_DRAW);
+            //{
+                //ScopedTime _(t_inst);
+                size_t bytes=m_batchInstance.size()*sizeof(GPUFace);
+                glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);
+                glBufferSubData(GL_ARRAY_BUFFER,0,bytes,m_batchInstance.data());
+                //glFinish();
+            //}
             glUniform1i(mode_loc,0);
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchInstance.size());
         }
@@ -483,8 +550,13 @@ public:
         glDepthMask(GL_FALSE);
         glDisable(GL_CULL_FACE);
         if(!m_batchTransparent.empty()){
-            glBufferData(GL_ARRAY_BUFFER,m_batchTransparent.size()*sizeof(GPUFace),
-                m_batchTransparent.data(),GL_DYNAMIC_DRAW);
+            //{
+                //ScopedTime _(t_trans);
+                size_t bytes=m_batchTransparent.size()*sizeof(GPUFace);
+                glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);
+                glBufferSubData(GL_ARRAY_BUFFER,0,bytes,m_batchTransparent.data());
+                //glFinish();
+            //}
             glUniform1i(mode_loc,1);//透明渲染模式
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchTransparent.size());
         }
@@ -932,7 +1004,7 @@ public:
             if(FT_Set_Pixel_Sizes(face,0,char_height))throw runtime_error("无法设置像素大小");
 
             glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max_texture_size);
-            printf("Max texture size: %d\n",max_texture_size);
+            //printf("Max texture size: %d\n",max_texture_size);
             atlas_width=max_texture_size;
             //max_glyph_height=atlas_height=face->size->metrics.height>>6;
             atlas_height=face->size->metrics.height>>6;//face->size->metrics.height>>6
@@ -2140,8 +2212,9 @@ public:
             }
 
             if(player.mode==gamemode::creative){//绘制准心
-                draw(Primitive::lines_2D,{pair{-10,0},pair{10,0}},{1,1,1,-1});
-                draw(Primitive::lines_2D,{pair{0,-10},pair{0,10}},{1,1,1,-1});
+                int r=pad*2;
+                draw(Primitive::lines_2D,{pair{-r,0},pair{r,0}},{1,1,1,-1});
+                draw(Primitive::lines_2D,{pair{0,-r},pair{0,r}},{1,1,1,-1});
             }
         });
 
@@ -2438,7 +2511,7 @@ public:
                 }
             }
             if(k<0){//此时k==-1，表示“添加点位”框
-                locations.add_to_head({"无编号","新建点位"});
+                locations.add_to_head(Location{"无编号","新建点位"});
                 stage.search.roll_y+=data.indual_height;//营造视觉上新插入的点位替换原来的“添加点位”框的效果
                 change_text.write(locations[0].id);//此时locations[0].id应为空，这里为了明确意思不写""
                 start_text_input(change_text.get());
@@ -2471,7 +2544,7 @@ public:
                     }
                 }
                 else if(contains(pos.x,data.tp_rx-data.tp_dx,data.tp_rx)){//传送
-                    player.position=locations[k].pos;
+                    player.position=vec3(locations[k].pos)+vec3(0.5,0,0.5);
                     stage.page=Page::world;
                     string id=convert_encoding(locations[k].id,UTF_8);
                     string name=convert_encoding(locations[k].name,UTF_8);
@@ -2688,18 +2761,31 @@ public:
                     stream<<convert_encoding(oss.str(),encoding,UTF_8);// 将整个文件内容转换编码后复制到输出流
                 }
             };
-            static auto stream_to_locations=[](stringstream& stream){
-                //将点位从纯文本转换到Location
-                new_locations=read_locations_from_stream(stream);
-
+            static auto stream_to_new_locations=[&](stringstream& stream){
+                //将点位从纯文本转换到Location，先只做解析与去重，真正写入列表延后到用户选择插入位置后进行
+                auto new_loc=read_locations_from_stream(stream);
+                if(new_loc.empty()){
+                    stage.settings.message.set("未识别到有效点位！","错误",{Config::error,Config::confirm});
+                    selecting=0;return;
+                }
+                
                 //添加点位，去重
                 auto src_set=locations.get_src_set();
-                for(const auto& loc:new_locations)
-                    if(src_set.insert(loc).second)   // insert 返回 {iterator, bool}，true 表示原本不存在
-                        locations.push_back(loc);
-
-                locations.save();
-                //locations.clear_search();
+                new_locations.clear();new_locations.reserve(new_loc.size());
+                for(const auto& loc:new_loc)
+                	 if(src_set.insert(loc).second)   // insert 返回 {iterator, bool}，true 表示原本不存在
+                    	new_locations.push_back(loc);
+                if(new_locations.empty()){
+                    stage.settings.message.set("新点位全部包含于现有点位中，无需添加","提示",{Config::confirm});
+                    selecting=0;return;
+                }
+                
+                string hint="已识别到"+i_s(new_loc.size());
+                if(new_loc.size()==new_locations.size())hint+="个新点位。\n";
+                else hint+="个点位，其中"+i_s(new_locations.size())+"个为新点位。\n";
+                hint+="请选择将新点位添加到原有点位列表的位置";
+                stage.settings.selection.set({"添加至顶部","添加至底部"},hint);
+                selecting=3;
             };
             if(selecting==1){
                 auto selection=stage.settings.selection.get();
@@ -2726,10 +2812,8 @@ public:
                             stage.settings.message.set("剪切板为空","！",{Config::error,Config::confirm});
                             selecting=0;break;
                         }
-                        size_t old_size=locations.size();
-                        stream_to_locations(locations_stream);
-                        stage.settings.message.set("已成功从剪切板新导入"+i_s(locations.size()-old_size)+"个点位！","提示",{Config::confirm});
-                        selecting=0;break;
+                        stream_to_new_locations(locations_stream);
+                        break;
                     }
                     case 1:{//从本地导入
 #ifdef _WIN32
@@ -2741,10 +2825,8 @@ public:
                         }
                         stringstream locations_stream;
                         read_files(locations_stream,paths);
-                        size_t old_size=locations.size();
-                        stream_to_locations(locations_stream);
-                        stage.settings.message.set("已成功新导入"+i_s(locations.size()-old_size)+"个点位！","提示",{Config::confirm});
-                        selecting=0;break;
+                        stream_to_new_locations(locations_stream);
+                        break;
 #elif defined(__ANDROID__)
                         importFile();
                         selecting=2;break;
@@ -2760,15 +2842,11 @@ public:
                 case 1:break;//正在选择中
                 case 2:{//选择完成
                     string path;paths.clear();
-                    while(!(path=callAndroid<string>("getLastImportedPath")).empty()){
-                        paths.push_back(path);
-                    }
+                    while(!(path=callAndroid<string>("getLastImportedPath")).empty())paths.push_back(path);
                     stringstream locations_stream;read_files(locations_stream,paths);
-                    size_t old_size=locations.size();stream_to_locations(locations_stream);
-
-                    stage.settings.message.set("已成功读取"+i_s(paths.size())+"个文件，新导入"+i_s(locations.size()-old_size)+"个点位！","提示",{Config::confirm,Config::consistent});
-                    stage.settings.message.set_consistent_time(2);
-                    selecting=0;
+                    stage.settings.message.set("已成功读取"+i_s(paths.size())+"个文件","提示",{Config::confirm,Config::consistent});
+                    stage.settings.message.set_consistent_time(0.2);
+                    stream_to_new_locations(locations_stream);
                     break;
                 }
                 case 3:{//已取消或失败
@@ -2780,29 +2858,18 @@ public:
                 }
 #endif
             }
-			else if(selecting==3){//读取完成，等待获取插入位置（开头/末尾）。目前未完成，该分支不会被执行
+            else if(selecting==3){//预处理完成，等待用户选择把新点位插入到列表顶部还是底部
                 auto selection=stage.settings.selection.get();
-				if(selection){
-					switch(*selection){
-					case 0:{//插入到开头
-						vector<Location> new_locations_copy=data.new_locations;
-						//locations.insert(locations.begin(),new_locations_copy.begin(),new_locations_copy.end());
-						locations.save();
-						stage.settings.message.set("已成功新导入"+i_s(new_locations_copy.size())+"个点位！","提示",{Config::confirm});
-						break;
-					}
-					case 1:{//插入到末尾
-						vector<Location> new_locations_copy=data.new_locations;
-						//locations.insert(locations.end(),new_locations_copy.begin(),new_locations_copy.end());
-						locations.save();
-						stage.settings.message.set("已成功新导入"+i_s(new_locations_copy.size())+"个点位！","提示",{Config::confirm});
-						break;
-					}
-					}
-					selecting=0;
-				}
-				//stage.settings.message.set("已成功新导入"+i_s(locations.size())+"个点位！","提示",{Config::confirm});
-				//selecting=0;
+                if(selection){
+                    //Selection_Box 返回的是选项下标（0 起），0 对应“添加至顶部”，1 对应“添加至底部”
+                    switch(*selection){
+                        case 0:locations.add_to_head(new_locations);break;
+                        case 1:locations.push_back(new_locations);break;
+                    }
+                    locations.save();
+                    stage.settings.message.set("已成功新导入"+i_s(new_locations.size())+"个点位！","提示",{Config::confirm});
+                    selecting=0;
+                }
             }
         },[&](lloc_struct& data,ivec2 pos){
             return in_rounded_rectangle(pos,data.center,data.dx,data.dy,pad);
@@ -2840,6 +2907,10 @@ public:
         add_ui<select_setting_UI>(Page::settings,select_setting_UI{"渲染距离模式","",stage.settings.render_distance_mode,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*4.5;},
             {"曼哈顿距离(性价比高)","切比雪夫距离(同MC)","欧几里得距离(圆)"},
             [](){ChunksFaces.CacheFaces();},{false,true}});
+
+        // 天空颜色跟随时间：关闭后固定为晴天浅蓝色，避免夜间过暗看不清建筑细节
+        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"天空颜色跟随时间","",stage.settings.sky_follow_time,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*5.5;},
+            [](){},{false,true}});
     }
 }click_UI;
 
@@ -3132,6 +3203,7 @@ inline void Selection_Box::Draw(){
         max_height-=pad+height/2;
         if(i<selections.size()-1)draw(Primitive::lines_2D,{{-window_width/2,max_height},{window_width/2,max_height}});
     }
+    box.draw();//绘制可选的说明提示框，让用户知道本次选择的目的
 }
 
 #endif
@@ -3191,22 +3263,66 @@ void mouse_control(){
         stage.settings.roll_y=clamp<int>(stage.settings.roll_y,0,max_y);
     }
 }
+// 返回当前 UTC 时刻、指定经纬度处的太阳高度角（度，已含大气折射修正）。
+// 参数：latitude 北纬为正，longitude 东经为正。
+static double GetCurrentSunAltitude(double latitude=22.5688,double longitude=114.0886) {
+    // system_clock::now() 是 UTC 基准的绝对时间点；
+    // floor<days> 得到当天 UTC 零点的 sys_days，直接交给 year_month_day。
+    auto now=std::chrono::system_clock::now();
+    auto dp=std::chrono::floor<std::chrono::days>(now);
+    std::chrono::year_month_day ymd{dp};
+    std::chrono::hh_mm_ss hms{now-dp};
+
+    solTrack::Time t;
+    t.year=static_cast<int>(ymd.year());
+    t.month=static_cast<unsigned>(ymd.month());
+    t.day=static_cast<unsigned>(ymd.day());
+    t.hour=static_cast<int>(hms.hours().count());
+    t.minute=static_cast<int>(hms.minutes().count());
+    // 整秒 + 亚秒小数部分
+    t.second=static_cast<double>(hms.seconds().count())
+        +std::chrono::duration<double>(hms.subseconds()).count();
+
+    solTrack::Location loc;
+    loc.latitude=latitude;
+    loc.longitude=longitude;
+
+    solTrack::Position pos;
+    solTrack::ComputePosition(t,loc,&pos); // 默认度制、南=0
+    return pos.altitudeRefract;
+}
+// 返回当前时刻、指定经纬度处的天空明暗系数：
+//   1.0 = 全亮（白天），0.0 = 全暗（夜间）。
+// 参数：latitude 北纬为正，longitude 东经为正。
+static double GetCurrentSkyBrightness(double latitude=22.5688,double longitude=114.0886) {
+    // 高度角 >= 0°：白天；<= -18°：天文晨昏蒙影结束，视为全暗；
+    // 中间用 linear_map 做线性过渡。
+    const double alt=GetCurrentSunAltitude(latitude,longitude);
+    return linear_map(std::clamp(alt,-18.0,0.0),
+        -18.0,0.0,   // 输入区间
+        0.0,1.0);   // 输出区间
+}
 
 /// <summary>
 /// 绘制一帧
 /// </summary>
 void Draw(bool interact=true){
     try{
-        //计时，每隔1秒save一次：
+		static vec3 sky_color=vec3(0.941,1,1)*(stage.settings.sky_follow_time?GetCurrentSkyBrightness():1.0);//极浅天蓝色
+        //计时，每隔1秒
         static auto last_save=chrono::steady_clock::now();
         if(chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now()-last_save).count()>=1) {
+            // 开关关闭时亮度恒为1，等价于固定晴天极浅天蓝色；
+            // 仅在开启时才求解太阳高度角，省掉无意义的计算
+            sky_color=vec3(0.941,1,1)*(stage.settings.sky_follow_time?GetCurrentSkyBrightness():1.0);
             user_data.save();
             last_save=chrono::steady_clock::now();
+            //cout<<FPS.get()<<endl;
         }
 
         tr.frame_begin();//每帧开始集成异步完成的字形
         if(stage.page==Page::world)
-            glClearColor(0.941,1,1,1);  // 设置清屏颜色为极浅天蓝色|城市常见：(0.839f,0.882f,0.914f,1.0f)
+            glClearColor(sky_color.x,sky_color.y,sky_color.z,1);  // 设置清屏颜色为极浅天蓝色|城市常见：(0.839f,0.882f,0.914f,1.0f)
         else glClearColor(1.0f,1.0f,1.0f,1.0f);
         glViewport(0,0,window_width,window_height);  // 设置渲染视口为窗口大小
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);  //清除颜色缓冲区与深度缓冲区

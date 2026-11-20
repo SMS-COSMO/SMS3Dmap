@@ -4,7 +4,7 @@
 #include"upgraded_list.h"
 #include"bimap.hpp"
 #include"json.hpp"
-#include <cpr/cpr.h>
+//#include <cpr/cpr.h>
 #include<array>
 #include<cfloat>
 #include<charconv>
@@ -30,6 +30,7 @@
 #include<iconv.h>
 #include<iostream>
 #include<semaphore>
+#include<atomic>
 #ifdef _WIN32
 #include"Windows.h"
 bool region_inited=true;
@@ -56,6 +57,14 @@ JavaVM* g_javaVM=nullptr;
 jobject g_activity=nullptr;
 #define default_font UTF_8
 #endif
+
+/// @brief 纹理分类完成门闩：初始为 0，直到 LoadTextureArray() 填充完
+///        cutout_block / translucent_block 后才放行区块计算（merge_faces）。
+/// @note 不能复用 region_init：它在 Windows 上初始值为 3（永不阻塞），无法保证
+///       纹理先于区块计算就绪，故必须单独设一道门闩。
+std::counting_semaphore<1> textures_ready{0};
+/// @brief 防止 LoadTextureArray() 被重复调用时重复 release 导致计数溢出。
+std::atomic<bool> textures_classified{false};
 
 using namespace std;
 using namespace chrono;
@@ -118,6 +127,21 @@ enum class BlockType:uint16_t { //<方块类型>
     oak_leaves,
     planks,
     cyan_stained_glass,
+    scaffolding,
+    lime_concrete,
+    bookshelf,
+    pink_concrete,
+    iron_block,
+    quartz_pillar,
+    brown_carpet,
+    light_gray_carpet,
+    red_carpet,
+    lime_carpet,
+    oak_stairs,
+    smooth_quartz_stairs,
+    oak_fence,
+    spruce_fence,
+    acacia_fence,
     COUNT//方块总数（必须放在最后）
 };
 
@@ -169,6 +193,21 @@ inline bimap<BlockType,string> block_map={
     {BlockType::oak_leaves,"橡木树叶"},
     {BlockType::planks,"木板"},
     {BlockType::cyan_stained_glass,"青色染色玻璃"},
+    {BlockType::scaffolding,"脚手架"},
+    {BlockType::lime_concrete,"黄绿色混凝土"},
+    {BlockType::bookshelf,"书架"},
+    {BlockType::pink_concrete,"粉红色混凝土"},
+    {BlockType::iron_block,"铁块"},
+    {BlockType::quartz_pillar,"石英柱"},
+    {BlockType::brown_carpet,"棕色地毯"},
+    {BlockType::light_gray_carpet,"淡灰色地毯"},
+    {BlockType::red_carpet,"红色地毯"},
+    {BlockType::lime_carpet,"黄绿色地毯"},
+    {BlockType::oak_stairs,"橡木楼梯"},
+    {BlockType::smooth_quartz_stairs,"平滑石英楼梯"},
+    {BlockType::oak_fence,"橡木栅栏"},
+    {BlockType::spruce_fence,"云杉木栅栏"},
+    {BlockType::acacia_fence,"金合欢木栅栏"},
 };
 string to_str(BlockType type) {
     if(block_map.contains(type))return block_map[type];
@@ -185,14 +224,25 @@ BlockType& operator++(BlockType& a,int) {
 #else
 #define performance_wait_manager
 #endif
-unordered_set<BlockType>clear_block={BlockType::air,BlockType::glass,BlockType::black_glass_pane,BlockType::water,
-    BlockType::acacia_leaves,BlockType::jungle_leaves,BlockType::spruce_leaves,BlockType::oak_leaves
-    performance_wait_manager}; //透明方块
 // 用于走 Box 拆解面合并的不规则方块（如楼梯、半砖）
 unordered_set<BlockType>entity_block={BlockType::stairs,BlockType::smooth_stone_slab performance_wait_manager};
-// 用于实例化渲染的极复杂方块（暂留空）
-unordered_set<BlockType>instance_block={};
-//unordered_set<BlockType>instance_block={BlockType::stairs,BlockType::smooth_stone_slab performance_wait_manager}; //不规则方块（如楼梯）
+// cutout_block / translucent_block 由 LoadTextureArray() 扫描纹理 alpha 自动填充
+// （见 renderAPI.h 的 ClassifyAlpha）：仅含 0/255 且有透明像素 → cutout；含中间值 → translucent
+unordered_set<BlockType>cutout_block;
+unordered_set<BlockType>translucent_block;
+
+unordered_set<BlockType>clear_block={BlockType::air performance_wait_manager};//为了兼容新方块写入器，暂保留此处，但不再使用
+
+/// @brief 判断方块是否"非不透明"，即不遮挡相邻方块的面
+/// @param type 待判断的方块类型
+/// @return true 表示该方块不遮挡相邻面
+/// @note 必须包含 air：空气邻居不能被当作遮挡，否则所有暴露在空气中的外露面
+///       都会被剔除，导致整个世界渲染为空。
+inline bool is_clear_block(BlockType type){
+    return type==BlockType::air
+        ||cutout_block.contains(type)
+        ||translucent_block.contains(type);
+}
 enum class gamemode {
     visitor,
     creative,
@@ -200,8 +250,8 @@ enum class gamemode {
 };
 
 struct Block{//<方块ID，方块特殊值>
-    BlockType type;
-    uint8_t sv;
+    BlockType type=BlockType::air;
+    uint8_t sv=0;
     Block()=default;
 	Block(BlockType type,uint8_t sv=0):type(type),sv(sv){}
 	bool operator==(const Block& other)const{return type==other.type&&sv==other.sv;}
@@ -211,8 +261,8 @@ using Chunk=array<array<array<Block,16>,128>,16>;
 inline int first_run;//程序于下载后初始化程度。0->首次运行，1->区块文件已从assets中加载
 inline string g_path;//内部文件储存路径，Windows中为空，表示相对路径
 inline string g_epath;//应用专属外部存储路径
-inline const int max_chunks_size=500;//内存中最大区块数
-inline const int max_chunk_size=100;
+inline const int max_chunks_size=512;//内存中最大区块数
+inline const int max_chunk_size=256;
 inline const string chunk_extension=".cck";//区块文件扩展名
 inline const float fovy=80;//视野角度
 inline const int Ydelta=63;
@@ -225,7 +275,7 @@ inline int window_width=800;
 inline int window_height=600;
 #endif
 inline float aspect=float(window_width)/window_height;//宽高比
-inline int view_distance=25;//渲染距离
+inline int view_distance=12;//渲染距离
 inline float speed=6.0;
 inline float sight_height=1.62;//视点高度
 inline float player_height=1.8;//玩家高度
@@ -1831,7 +1881,15 @@ struct GPUFace {
 static_assert(is_standard_layout_v<GPUFace>,"必须是标准布局");
 static_assert(is_trivially_copyable_v<GPUFace>,"必须是平凡可复制");
 static_assert(sizeof(GPUFace)%4==0,"大小必须是4的倍数");
-
+/// <summary>
+/// 读取二进制位，判断第 n 位是否为 1。
+/// </summary>
+/// <param name="a">要读取的整数</param>
+/// <param name="n">位索引，从0开始</param>
+/// <returns>如果第 n 位为1则返回true，否则返回false</returns>
+bool read_bin(auto a,int n){
+    return a&(1<<n);
+}
 class faces_struct {
 private:
     array<vector<GPUFace>, 3> m_result;
@@ -1899,8 +1957,8 @@ private:
             }
         }
     };
-    // 最大支持的 Box 数量（楼梯、半砖最多拆2个，留余量）
-    static constexpr int MAX_BOXES_PER_BLOCK=4;
+    // 最大支持的 Box 数量
+    static constexpr int MAX_BOXES_PER_BLOCK=10;
 
     // 固定大小的 Box 列表，避免 vector 动态分配
     struct BoxList {
@@ -1990,6 +2048,26 @@ private:
 		    }
 		    break;
 		}
+        case BlockType::red_carpet:
+        case BlockType::lime_carpet:
+        case BlockType::light_gray_carpet:
+        case BlockType::brown_carpet:
+            list.count=1;
+            list.boxes[0]={{0,0,0},{16,1,16}};
+            break;
+        case BlockType::oak_fence:
+        case BlockType::spruce_fence:
+        case BlockType::acacia_fence:{
+            list.count=1;
+            list.boxes[0]={{6,0,6},{10,16,10}};
+            int num_boxes=0;
+            if(read_bin(sv,0))list.boxes[num_boxes+1]={{7,6,0},{9,9,6}},list.boxes[num_boxes+2]={{7,12,0},{9,15,6}},num_boxes+=2;
+            if(read_bin(sv,1))list.boxes[num_boxes+1]={{7,6,10},{9,9,16}},list.boxes[num_boxes+2]={{7,12,10},{9,15,16}},num_boxes+=2;
+            if(read_bin(sv,2))list.boxes[num_boxes+1]={{0,6,7},{6,9,9}},list.boxes[num_boxes+2]={{0,12,7},{6,15,9}},num_boxes+=2;
+            if(read_bin(sv,3))list.boxes[num_boxes+1]={{10,6,7},{16,9,9}},list.boxes[num_boxes+2]={{10,12,7},{16,15,9}},num_boxes+=2;
+            list.count+=num_boxes;
+            break;
+        }
         default:
             // 其余方块按完整方块处理
             list.count=1;
@@ -2274,11 +2352,12 @@ private:
             }
         }
 
-        //推入最终结果
+        //推入最终结果：按方块类型分三个渲染层级
         for(const auto& [k,f]:map) {
             if(f.delta[0]==0) continue;
-            if(clear_block.find(f.id)!=clear_block.end()) result[1].push_back(f);
-            else result[0].push_back(f);
+            if(translucent_block.contains(f.id))      result[2].push_back(f);// 半透明：关深度写入
+            else if(cutout_block.contains(f.id))      result[1].push_back(f);// 镂空：禁面剔除
+            else                                      result[0].push_back(f);// 不透明
         }
     }
 
@@ -2305,21 +2384,6 @@ private:
                 for(int x=0; x<16; ++x) {
                     Block block=ck[x][y][z];
                     if(block.type==BlockType::air)continue;
-
-                    // 实例化方块整块交给实例渲染，不参与面合并
-                    if(instance_block.contains(block.type)) {
-                        GPUFace f;
-                        f.position[0]=(chunk_coord.x*16+x)*16;
-                        f.position[1]=(y-Ydelta)*16;
-                        f.position[2]=(chunk_coord.y*16+z)*16;
-                        f.delta[0]=16;
-                        f.delta[1]=16;
-                        f.id=block.type;
-                        f.sv=block.sv;
-                        f.face=Facing::Down;
-                        m_result[2].push_back(f);
-                        continue;
-                    }
 
                     const BoxList& self_boxes=get_boxes(block.type,block.sv);
 
@@ -2385,7 +2449,7 @@ private:
                                     neighbor=chunks(wx,wy,wz);// 邻居在相邻区块
                                 }
 
-                                if(!clear_block.contains(neighbor.type)||neighbor.type==block.type) {
+                                if(!is_clear_block(neighbor.type)||neighbor.type==block.type) {
                                     const BoxList& n_boxes=get_boxes(neighbor.type,neighbor.sv);
                                     // 邻居 Box 平移到当前方块坐标系后再做遮挡剔除
                                     ivec3 shift=ivec3(n_pos.x-x,n_pos.y-y,n_pos.z-z)*16;
@@ -2437,6 +2501,8 @@ private:
     void auto_cache_faces() {
         try{
             region_init.acquire();
+            textures_ready.acquire();   // 等待方块纹理分类完成，避免分桶读到空集合
+            textures_ready.release();   // 归还令牌，保证其它消费者也能通过（一次性门闩语义）
             while(1) {
                 unchanged(1);
                 unordered_set<ivec2 >unnamed;
@@ -2841,6 +2907,7 @@ int command_compliter(const string& content){
         Block block; string name; int sv;
         stream>>name;block.type=to_BlockType(name);
         if(!(stream>>sv))sv=0;
+        block.sv=sv;
 		return block;
 	};
     istringstream stream(content);

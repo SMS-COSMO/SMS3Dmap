@@ -24,7 +24,6 @@ struct NewBlock {
     string mc;
     string cn;
     string custom;
-    bool clear;
     bool rewrite;
 };
 
@@ -41,7 +40,6 @@ struct CodeInfo {
     size_t world_count_line_start=0;
     size_t world_block_map_open=0;
     size_t world_block_map_close=0;
-    size_t world_clear_block_pwm_pos=0;
 
     size_t cpp_block_transform_map_close=0;
     bool cpp_need_leading_comma=false;
@@ -582,19 +580,6 @@ static CodeInfo preprocess() {
     info.world_block_map_open=block_map_open;
     info.world_block_map_close=block_map_close;
 
-    size_t cb_pos=find_identifier_pos(info.world_text,0,info.world_text.size(),"clear_block");
-    if(cb_pos==string::npos) throw runtime_error("world_data.h 中未找到 clear_block");
-
-    size_t cb_open=info.world_text.find('{',cb_pos);
-    if(cb_open==string::npos) throw runtime_error("clear_block 后未找到 {");
-
-    size_t cb_close=find_matching_brace(info.world_text,cb_open);
-
-    size_t pwm_pos=find_identifier_pos(info.world_text,cb_open+1,cb_close,"performance_wait_manager");
-    if(pwm_pos==string::npos) throw runtime_error("clear_block 中未找到 performance_wait_manager");
-
-    info.world_clear_block_pwm_pos=pwm_pos;
-
     size_t btm_pos=info.cpp_text.find("block_transform_map");
     if(btm_pos==string::npos) throw runtime_error("MC地图转换程序.cpp 中未找到 block_transform_map");
 
@@ -619,14 +604,6 @@ static CodeInfo preprocess() {
     return info;
 }
 
-static bool parse_bool(const string& s,bool& out) {
-    if(s=="0") { out=false; return true; }
-    if(s=="1") { out=true; return true; }
-    if(s=="true") { out=true; return true; }
-    if(s=="false") { out=false; return true; }
-    return false;
-}
-
 static bool mc_included(
     const string& mc,
     const unordered_set<string>& existing_mc_keys,
@@ -647,7 +624,6 @@ static void write_code_files(const CodeInfo& info,const vector<NewBlock>& blocks
 
     string enum_insert;
     string block_map_insert;
-    string clear_insert;
 
     bool has_normal=false;
 
@@ -657,11 +633,7 @@ static void write_code_files(const CodeInfo& info,const vector<NewBlock>& blocks
 
         enum_insert+="    "+b.custom+",\n";
         block_map_insert+="    {BlockType::"+b.custom+",\""+escape_cpp_string(b.cn)+"\"},\n";
-
-        if(b.clear) clear_insert+=",BlockType::"+b.custom;
     }
-
-    if(!clear_insert.empty()) clear_insert+=" ";
 
     bool block_map_need_comma=false;
     if(has_normal&&!block_map_insert.empty()) {
@@ -678,9 +650,6 @@ static void write_code_files(const CodeInfo& info,const vector<NewBlock>& blocks
         string bm=block_map_insert;
         if(block_map_need_comma) bm=",\n"+bm;
         insertions.emplace_back(info.world_block_map_close,bm);
-
-        if(!clear_insert.empty())
-            insertions.emplace_back(info.world_clear_block_pwm_pos,clear_insert);
     }
 
     sort(insertions.begin(),insertions.end(),
@@ -741,11 +710,14 @@ static void append_new_blocks(const vector<NewBlock>& blocks) {
 
     for(const NewBlock& b:blocks) {
         if(b.rewrite) fout<<b.mc<<' '<<b.cn<<" 3\n";
-        else fout<<b.mc<<' '<<b.cn<<' '<<b.custom<<' '<<(b.clear?1:0)<<'\n';
+        else fout<<b.mc<<' '<<b.cn<<' '<<b.custom<<'\n';
     }
 }
 
-static void compare_textures(const unordered_set<string>& cn_set) {
+static void compare_textures(
+    const unordered_set<string>& cn_set,
+    bimap<string,string>& cn_to_custom
+) {
     fs::path dir("textures");
     if(!fs::exists(dir)||!fs::is_directory(dir)) {
         cout<<"未找到 textures 文件夹，跳过材质包比较。"<<endl;
@@ -759,7 +731,12 @@ static void compare_textures(const unordered_set<string>& cn_set) {
 
     vector<string> only_tex,only_cn;
     for(const auto& t:tex) if(cn_set.find(t)==cn_set.end()) only_tex.push_back(t);
-    for(const auto& c:cn_set) if(tex.find(c)==tex.end()) only_cn.push_back(c);
+    for(const auto& c:cn_set) {
+        if(tex.find(c)!=tex.end()) continue;
+        const string* custom=cn_to_custom.find_by_key(c);
+        if(custom&&*custom=="air") continue;
+        only_cn.push_back(c);
+    }
 
     sort(only_tex.begin(),only_tex.end());
     sort(only_cn.begin(),only_cn.end());
@@ -772,7 +749,7 @@ static void compare_textures(const unordered_set<string>& cn_set) {
 }
 
 static vector<string> read_console_lines() {
-    cout<<"请输入方块信息（每行：MC注册名 中文名 自定义注册名 是否透明），空行结束："
+    cout<<"请输入方块信息（每行：MC注册名 中文名 自定义注册名），空行结束："
         <<endl;
 
     cin.ignore(numeric_limits<streamsize>::max(),'\n');
@@ -841,7 +818,6 @@ static void parse_input_lines(
             nb.mc=mc;
             nb.cn=cn;
             nb.custom=*target;
-            nb.clear=false;
             nb.rewrite=true;
             blocks.push_back(nb);
 
@@ -850,20 +826,8 @@ static void parse_input_lines(
         }
 
         // ---- 普通模式 ----
-        string bstr;
-        if(!(iss>>bstr)) {
-            skipped.push_back({mc,"字段不足"});
-            continue;
-        }
-
         if(!isSafeCppVariableName(custom)) {
             skipped.push_back({mc,"自定义注册名不合法"});
-            continue;
-        }
-
-        bool clear=false;
-        if(!parse_bool(bstr,clear)) {
-            skipped.push_back({mc,"是否为透明方块输入不正确"});
             continue;
         }
 
@@ -887,7 +851,6 @@ static void parse_input_lines(
         nb.mc=mc;
         nb.cn=cn;
         nb.custom=custom;
-        nb.clear=clear;
         nb.rewrite=false;
         blocks.push_back(nb);
 
@@ -969,7 +932,6 @@ static int run() {
                 nb.mc=mc;
                 nb.cn=cn;
                 nb.custom=rewrite_custom;
-                nb.clear=false;
                 nb.rewrite=true;
                 blocks.push_back(nb);
 
@@ -1022,7 +984,6 @@ static int run() {
                         nb.mc=mc;
                         nb.cn=cn;
                         nb.custom=custom;
-                        nb.clear=false;
                         nb.rewrite=true;
                         blocks.push_back(nb);
 
@@ -1044,21 +1005,10 @@ static int run() {
 
             if(rewrite) continue;
 
-            bool clear=false;
-            while(true) {
-                cout<<"是否为透明方块（0/1，true/false）：";
-                string bstr;
-                if(!(cin>>bstr)) throw runtime_error("透明标记读取失败");
-
-                if(parse_bool(bstr,clear)) break;
-                cout<<"布尔值无效，请重新输入。"<<endl;
-            }
-
             NewBlock nb;
             nb.mc=mc;
             nb.cn=cn;
             nb.custom=custom;
-            nb.clear=clear;
             nb.rewrite=false;
             blocks.push_back(nb);
 
@@ -1068,16 +1018,15 @@ static int run() {
             info.cn_to_custom.insert_or_assign(cn,custom);
         }
 
-        cout<<"以下为本次新增方块信息（MC注册名 中文名 自定义注册名 是否透明）："<<endl;
+        cout<<"以下为本次新增方块信息（MC注册名 中文名 自定义注册名）："<<endl;
         for(const NewBlock& b:blocks) {
             if(b.rewrite) cout<<b.mc<<' '<<b.cn<<" 3\n";
-            else cout<<b.mc<<' '<<b.cn<<' '<<b.custom<<' '
-                <<(b.clear?1:0)<<'\n';
+            else cout<<b.mc<<' '<<b.cn<<' '<<b.custom<<'\n';
         }
 
         append_new_blocks(blocks);
         write_code_files(info,blocks);
-        compare_textures(info.existing_cn);
+        compare_textures(info.existing_cn,info.cn_to_custom);
     }
     else {
         backup_files();
@@ -1124,7 +1073,7 @@ static int run() {
             if(ec) throw runtime_error("删除 new_blocks.txt 失败："+ec.message());
         }
 
-        compare_textures(info.existing_cn);
+        compare_textures(info.existing_cn,info.cn_to_custom);
     }
 
     return 0;

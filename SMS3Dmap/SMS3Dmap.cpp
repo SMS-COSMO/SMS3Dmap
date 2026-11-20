@@ -410,9 +410,15 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
             break;
         }
         return 0;
-
-        // 对于其他所有未处理的消息，交给 Windows 默认的消息处理函数
-    default:
+	case WM_KILLFOCUS://当窗口失焦时，自动释放所有按键状态，避免失焦后仍然持续移动
+		player.w_pressing=false;
+		player.a_pressing=false;
+		player.s_pressing=false;
+		player.d_pressing=false;
+		player.space_pressing=0;
+		player.shift_pressing=0;
+		return 0;
+    default:// 对于其他所有未处理的消息，交给 Windows 默认的消息处理函数
         return DefWindowProc(hwnd,msg,wParam,lParam);
     }
 }

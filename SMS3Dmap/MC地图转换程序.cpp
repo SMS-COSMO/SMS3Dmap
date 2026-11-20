@@ -54,6 +54,21 @@ unordered_map<string,BlockType>block_transform_map={
 	identity(oak_leaves)
 	{"red_shulker_box",BlockType::red_block},//ºìÉ«Ç±Ó°ºÐ
 	identity(cyan_stained_glass)
+    identity(scaffolding)
+    identity(lime_concrete)
+    identity(bookshelf)
+    identity(pink_concrete)
+    identity(iron_block)
+    identity(quartz_pillar)
+    identity(brown_carpet)
+    identity(light_gray_carpet)
+    identity(red_carpet)
+    identity(lime_carpet)
+    identity(oak_stairs)
+    identity(smooth_quartz_stairs)
+    identity(oak_fence)
+    identity(spruce_fence)
+    identity(acacia_fence)
 };
 int main() {
 	player.mode=gamemode::creative;
