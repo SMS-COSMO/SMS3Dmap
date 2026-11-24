@@ -275,12 +275,19 @@ inline int window_width=800;
 inline int window_height=600;
 #endif
 inline float aspect=float(window_width)/window_height;//宽高比
-inline int view_distance=12;//渲染距离
+inline int view_distance=15;//渲染距离
 inline float speed=6.0;
 inline float sight_height=1.62;//视点高度
 inline float player_height=1.8;//玩家高度
 inline vec3 world_spawn={289,-53,268};//世界出生点
-inline const string GameVersion="0.3.5.2";
+inline const string GameVersion="0.3.7.0";
+/// <summary>
+/// 已成功从 assets 同步到本地存储的数据版本。
+/// 与 GameVersion 严格区分：GameVersion 表示当前程序版本，
+/// 本变量表示本地数据实际同步完成时的那个版本，只在解压全部成功后更新，
+/// 避免解压中途失败却被 save() 抢先写成新版本号、导致下次启动不再重试。
+/// </summary>
+inline string data_version;
 inline int GLES_minor_version;
 #define SPEED min<float>(speed/FPS.get()*(1+player[Effect::speed]*0.2/*每级速度效果提供20%速度加成*/),100)
 fs::path Path(string p){ return fs::path(g_path)/fs::path(p); }
@@ -765,7 +772,7 @@ struct Stage{
         bool sky_follow_time=true;//天空颜色是否跟随当前时间：关闭后天空固定为晴天极浅天蓝色
         size_t navigation_mode=0;
         size_t huge_open_air_weight=2;//极大避雨权重
-        size_t render_distance_mode=0;//渲染距离模式，0为曼哈顿距离，1为切比雪夫距离，2为欧几里得距离
+        size_t render_distance_mode=2;//渲染距离模式，0为曼哈顿距离，1为切比雪夫距离，2为欧几里得距离
 
         int roll_y=0,roll_vy=0,roll_maxy=INT_MAX;
         Message_Box message;
@@ -840,6 +847,10 @@ public:
     size_t& huge_open_air_weight=stage.settings.huge_open_air_weight;
     /// 渲染距离模式：0 曼哈顿距离、1 切比雪夫距离、2 欧几里得距离
     size_t& render_distance_mode=stage.settings.render_distance_mode;
+    /// 渲染距离：以玩家所在区块为中心向外渲染的区块半径（单位：区块）
+    /// 该设置项目前只由控制台命令 /renderdistance 修改，不在 stage.settings 中，
+    /// 因此以引用方式绑定全局变量 view_distance，读写它等价于直接操作渲染距离本身
+    int& view_distance=::view_distance;
 
     void save() const {
 #ifdef __ANDROID__
@@ -851,6 +862,7 @@ public:
         j["direction"]=json::array({direction.x,direction.y,direction.z});
         j["mode"]=int(mode);
         j["first_run"]=first_run;
+        j["data_version"]=data_version;
 
         // 效果表：以稳定英文键名落盘（而非枚举下标），这样将来调整 Effect 枚举顺序
         // 也不会让旧存档的等级错位到别的效果上；等级为 0 的效果不必写入，加载时按默认 0 处理
@@ -872,7 +884,8 @@ public:
             {"sky_follow_time",sky_follow_time},
             {"navigation_mode",navigation_mode},
             {"huge_open_air_weight",huge_open_air_weight},
-            {"render_distance_mode",render_distance_mode}
+            {"render_distance_mode",render_distance_mode},
+            {"view_distance",view_distance}
             });
 
         ofstream fout(ePath("player_data.json"));
@@ -898,6 +911,8 @@ public:
 
         mode=to_gamemode(j.value("mode",int(mode)));
         first_run=j.value("first_run",first_run);
+        // 老存档无此键时保持空串 —— 空串必然不等于 GameVersion，正好触发一次全量同步
+        data_version=j.value("data_version",data_version);
 
         // 效果表：老版本存档没有 effects 键时整段跳过，保持构造时的默认 0；
         // 键名不可识别或值类型不符时静默忽略，避免手工改坏的存档导致启动失败
@@ -933,6 +948,12 @@ public:
             read_index("navigation_mode",navigation_mode,1);           // 界面选项：默认/避雨（遮阳暂以避雨代替）
             read_index("huge_open_air_weight",huge_open_air_weight,2);  // 界面选项：关闭/开启/自动
             read_index("render_distance_mode",render_distance_mode,2);  // 界面选项：曼哈顿/切比雪夫/欧几里得
+
+            // 渲染距离同样来自存档属于外部输入，必须钳制：下限 0 与 /renderdistance 命令的校验一致；
+            // 上限 64 只是防止手工改坏的存档把渲染距离设成极大值，导致区块面计算量与显存暴涨
+            if(s.contains("view_distance")&&(s["view_distance"].is_number_integer()||s["view_distance"].is_number_unsigned())) {
+                view_distance=int(std::clamp<long long>(s["view_distance"].get<long long>(),0,64));
+            }
         }
         return true;
     }
@@ -1657,7 +1678,7 @@ private:
         if(!open_air.contains(name))recal_open_air(name);
         if(chunk.size()>=max_chunk_size) {//chunk超限时删去最旧元素
             ivec2 save_name=chunk_order.front();
-            if(changed.contains(save_name)||!chunks.contains(name))save_chunk_to_chunks(save_name,chunk[save_name]);
+            if(changed.contains(save_name)||!chunks.contains(save_name))save_chunk_to_chunks(save_name,chunk[save_name]);
             chunk.erase(save_name); changed.erase(save_name); chunk_order.erase(save_name);
         }
     }

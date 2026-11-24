@@ -1,18 +1,19 @@
 {
+    "data_version": "",
     "direction": [
-        0.00033478025579825044,
-        -0.9998025894165039,
-        -0.019866229966282845
+        0.003666769480332732,
+        -0.9992005825042725,
+        -0.03980894759297371
     ],
     "effects": {
         "speed": 15
     },
-    "first_run": 0,
+    "first_run": 1,
     "mode": 2,
     "position": [
-        286.64306640625,
-        89.7943115234375,
-        127.71729278564453
+        287.2637634277344,
+        287.7437744140625,
+        93.83036041259766
     ],
     "settings": {
         "Chinese_numerical_mapping": true,
@@ -21,7 +22,8 @@
         "navigation_mode": 0,
         "render_distance_mode": 2,
         "sky_follow_time": true,
-        "sneak_to_floor": false
+        "sneak_to_floor": false,
+        "view_distance": 20
     },
-    "version": "0.3.5.2"
+    "version": "0.3.7.0"
 }

@@ -133,6 +133,17 @@ static EGLDisplay open_display(EGLNativeDisplayType nativeDisplay,bool angleVulk
 }
 
 /// <summary>
+/// 把 EGL 错误码格式化为带 "0x" 前缀的十六进制字符串，供失败日志输出使用。
+/// </summary>
+/// <param name="code">eglGetError() 返回的错误码</param>
+/// <returns>形如 "0x3001" 的字符串</returns>
+static string egl_error_hex(EGLint code){
+    ostringstream oss;
+    oss<<"0x"<<hex<<code<<dec;
+    return oss.str();
+}
+
+/// <summary>
 /// 在已初始化的 display 上创建 config、窗口表面与上下文，并绑定为当前上下文。
 /// 失败时会销毁本函数内已创建的资源，保证调用方可以整体回退到下一档而不残留资源。
 /// </summary>
@@ -145,12 +156,13 @@ static bool init_on_display(EGLDisplay d,EGLNativeWindowType win,const EGLint (*
     EGLint config_count=0;
     EGLConfig config=nullptr;
     if(!eglChooseConfig(d,surface_attribs,&config,1,&config_count)||config_count==0){
-        cout<<"eglChooseConfig failed, eglGetError=0x"<<hex<<eglGetError()<<dec<<endl;
+        //仅首次运行时记录：失败信息对排查设备兼容问题有价值，但常规启动无需反复写日志
+        if(first_run==0)Log("eglChooseConfig failed, eglGetError="+egl_error_hex(eglGetError()));
         return false;
     }
     EGLSurface new_surface=eglCreateWindowSurface(d,config,win,nullptr);
     if(new_surface==EGL_NO_SURFACE){
-        cout<<"eglCreateWindowSurface failed, eglGetError=0x"<<hex<<eglGetError()<<dec<<endl;
+        if(first_run==0)Log("eglCreateWindowSurface failed, eglGetError="+egl_error_hex(eglGetError()));
         (void)eglGetError();
         return false;
     }
@@ -227,12 +239,23 @@ bool EGL_init(EGLNativeWindowType nativeWindow,EGLNativeDisplayType nativeDispla
         EGLDisplay new_display=open_display(nativeDisplay,candidate.angleVulkan);
         if(new_display==EGL_NO_DISPLAY)continue;
         if(eglBindAPI(EGL_OPENGL_ES_API)==EGL_FALSE){
-            cout<<"eglBindAPI failed, eglGetError=0x"<<hex<<eglGetError()<<dec<<endl;
+            if(first_run==0)Log("eglBindAPI failed, eglGetError="+egl_error_hex(eglGetError()));
             eglTerminate(new_display);
             (void)eglGetError();
             continue;
         }
-        if(init_on_display(new_display,nativeWindow,candidate.versions,candidate.count))return true;
+        if(init_on_display(new_display,nativeWindow,candidate.versions,candidate.count)){
+            //仅在首次运行时输出 GL 信息：first_run 由 player.init() 从 player_data.json 读入，
+            //两端共用此逻辑，避免每次启动都写日志
+            if(first_run==0){
+                const GLubyte* version=glGetString(GL_VERSION);
+                const GLubyte* renderer=glGetString(GL_RENDERER);
+                //glGetString 返回 const GLubyte*，需显式转换为字符串再拼接
+                Log("OpenGL ES Version: "+(version?string(reinterpret_cast<const char*>(version)):string("null")));
+                Log("Renderer: "+(renderer?string(reinterpret_cast<const char*>(renderer)):string("null")));
+            }
+            return true;
+        }
         // 本档失败：surface 已由 init_on_display 销毁，这里只需丢弃 display（整体回退）
         eglTerminate(new_display);
         (void)eglGetError();
@@ -304,8 +327,10 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
         case WM_KEYDOWN:
             if(wParam==VK_RETURN) {// 提交输入：获取文本，退出输入模式
                 if(stage.page==Page::world){
-                    try{ command_compliter(*content); }
+                    bool cmd=true;
+                    try{ cmd=command_compliter(*content); }
                     catch(const exception& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
+                    if(!cmd)stage.world.message.set("目前不支持聊天，只支持部分指令，同MC，但省略target参数。可输入/help获取帮助","提示",{Config::confirm});
                 }
                 end_text_input(stage.page==Page::world);
                 return 0;
@@ -517,15 +542,18 @@ int main(){
         //#endif
 
 
+        //先加载玩家存档（player.init 内部读取 player_data.json 中的 first_run），
+        //这样 EGL_init 内的首次运行日志判断才拿得到真实值
+        player.init();
         // 上下文创建失败时必须停止后续 GL 调用，否则会在无当前上下文时触发访问冲突
         if(!EGL_init(nativeWindow,nativeDisplay))
             throw runtime_error("EGL 初始化失败：无法创建可用的 OpenGL ES 上下文");
         IME.init(nativeWindow);
-        const GLubyte* version=glGetString(GL_VERSION);
-        cout<<"OpenGL ES Version: "<<version<<endl;
-        const GLubyte*  renderer=glGetString(GL_RENDERER);
-        cout<<"Renderer:"<<renderer<<endl;
         Init();
+        //Windows 端同样把首次运行标记置 1（与 Android 端一致），
+        //否则 EGL_init 内 first_run==0 的日志每次启动都会输出；
+        //必须放在 EGL_init 之后，否则首次日志条件不成立；落盘由 Draw() 内每秒一次的 user_data.save() 完成
+        if(first_run==0)first_run=1;
         player.vy=0;
         //#ifdef _WIN32
         MSG msg={};
@@ -669,13 +697,15 @@ static void onAppCmd(struct android_app* app,int32_t cmd) {
         switch(cmd) {
         case APP_CMD_INIT_WINDOW:
             if(app->window!=nullptr) {
+                //先加载玩家存档（player.init 内部读取 player_data.json 中的 first_run），
+                //这样 EGL_init 内的首次运行日志判断才拿得到真实值
+                player.init();
                 // 初始化失败时不能置 g_initialized 或调用 GL，否则渲染阶段会访问空上下文
                 if(!EGL_init(app->window,EGL_DEFAULT_DISPLAY)){
                     EGL_destroy();
                     break;
                 }
                 g_initialized=true;
-                const GLubyte* version=glGetString(GL_VERSION);
 
                 window_width=ANativeWindow_getWidth(app->window);
                 window_height=ANativeWindow_getHeight(app->window);
@@ -683,7 +713,11 @@ static void onAppCmd(struct android_app* app,int32_t cmd) {
                 glViewport(0,0,window_width,window_height);
 
                 player.vy=0;
-                player.position=vec3(289,-10,268);
+                // player.init() 内部已调用 user_data.load() 从 player_data.json 恢复上次位置；
+                // 这里不能再无条件覆盖，否则灭屏、切后台导致 Surface 重建（TERM_WINDOW -> INIT_WINDOW）时
+                // 会把玩家坐标重置回出生点。仅在没有任何存档时回落到世界出生点。
+                if(!fs::exists(ePath("player_data.json")))
+                    player.position=world_spawn;
                 Init();
                 g_animating=true;
             }

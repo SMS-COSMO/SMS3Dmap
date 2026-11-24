@@ -153,7 +153,7 @@ mat4 MVP_matrix(){
         last_mode!=player.mode||last_sight_height!=sight_height||first){
         float View_distance=Distance(16*Distance(view_distance+1,1),
             max(abs(player.y-(-Ydelta)),abs(player.y-(128-Ydelta))));
-        MVP=MVP_matrix(fovy/180*M_PI,aspect,0.05,View_distance,vec3(0,0,0),
+        MVP=MVP_matrix(fovy/180*M_PI,aspect,0.2,View_distance,vec3(0,0,0),
             vec4(player.x,player.y+sight_height,player.z,1),
             vec4(player.direction,0));
         last_aspect=aspect;
@@ -196,6 +196,78 @@ index++;
 return index-1;
 }*/
 
+// ---- GL_EXT_buffer_storage 兼容层 ----
+// 本项目使用的 GLES3/gl32.h 未导出 buffer_storage 的常量与入口声明，
+// 这里按 Khronos 规范补齐；入口用 eglGetProcAddress 解析，兼容桌面 ANGLE 与 Android。
+#ifndef GL_MAP_PERSISTENT_BIT
+#define GL_MAP_PERSISTENT_BIT 0x0040
+#endif
+#ifndef GL_MAP_COHERENT_BIT
+#define GL_MAP_COHERENT_BIT 0x0080
+#endif
+
+/// @brief glBufferStorage / glBufferStorageEXT 的函数指针类型
+/// @note 用 GL_APIENTRYP 保持与平台调用约定一致，避免直接写裸函数指针导致栈损坏
+typedef void (GL_APIENTRYP PFN_CompatBufferStorage)(GLenum,GLsizeiptr,const void*,GLbitfield);
+
+/// @brief 解析 buffer_storage 入口：优先核心名，其次 EXT 后缀名
+/// @return 解析到的函数指针；当前驱动都不支持时返回 nullptr
+inline PFN_CompatBufferStorage ResolveCompatBufferStorage(){
+    static PFN_CompatBufferStorage fn=nullptr;
+    if(!fn)fn=(PFN_CompatBufferStorage)eglGetProcAddress("glBufferStorage");
+    if(!fn)fn=(PFN_CompatBufferStorage)eglGetProcAddress("glBufferStorageEXT");
+    return fn;
+}
+
+/// @brief 分配不可重分配的固定存储，是 persistent mapped 轮转方案的前提
+/// @param target 缓冲目标，本项目固定为 GL_ARRAY_BUFFER
+/// @param size 需要分配的总字节数
+/// @param data 初始数据指针，传 nullptr 表示不初始化
+/// @param flags 存储标志，决定后续允许的映射方式
+/// @note 驱动不支持该入口时静默返回，调用方需靠 glMapBufferRange 返回 nullptr 判定失败
+inline void CompatBufferStorage(GLenum target,GLsizeiptr size,const void* data,GLbitfield flags){
+    PFN_CompatBufferStorage fn=ResolveCompatBufferStorage();
+    if(fn)fn(target,size,data,flags);
+}
+
+namespace FaceBufPolicy{
+    /// @brief Buffer 轮转策略按 OpenGL ES 版本分层的模式
+    enum class BufferMode{
+        PersistentCore,///< ES 3.2 核心：glBufferStorage + 分离式顶点属性
+        PersistentExt, ///< ES 3.0/3.1 + GL_EXT_buffer_storage：glVertexAttribIPointer 每帧重设偏移
+        TriVBO         ///< 无 buffer_storage：三个 VBO 轮转
+    };
+
+    /// @brief 设备可用的 fence 同步能力
+    enum class FenceCapability{
+        Core,      ///< ES 3.2 核心 glFenceSync
+        AppleSync, ///< ES 3.0/3.1 的 GL_APPLE_sync
+        None       ///< 无任何 fence，同步退化为纯轮转
+    };
+
+    constexpr size_t kSlotMinBytes=12ull*1024*1024;///< 单个 slot 的下界（12 MB），也是初始值
+    constexpr size_t kSlotMaxBytes=15ull*1024*1024;///< 单个 slot 的上界（15 MB），扩容不得越过
+    constexpr float kGrowthFactor=1.2f;            ///< 每次扩容的倍增系数
+    constexpr int kSlotCount=3;                    ///< slot 数量，即同一片存储被复用前的帧间隔
+    constexpr int kOverflowTrigger=5;              ///< 连续溢出多少帧后触发重建
+    constexpr int kAdaptiveCheck=600;              ///< 每多少帧做一次主动扩容检查
+    constexpr float kAdaptiveWatermark=0.75f;      ///< 峰值超过 slot 容量的该比例即主动扩容
+
+    /// @brief 查询当前上下文是否暴露了指定 GL 扩展
+    /// @param name 扩展名字符串，例如 "GL_EXT_buffer_storage"
+    /// @return 存在返回 true；否则返回 false
+    /// @note 依赖 GL_NUM_EXTENSIONS / glGetStringi，要求 ES 3.0 及以上（本项目最低为 3.0）。
+    inline bool has_extension(const char* name){
+        GLint n=0;
+        glGetIntegerv(GL_NUM_EXTENSIONS,&n);
+        for(GLint i=0;i<n;i++){
+            const char* e=(const char*)glGetStringi(GL_EXTENSIONS,i);
+            if(e&&strcmp(e,name)==0)return true;
+        }
+        return false;
+    }
+}
+
 class Face_3D_renderer{
 private:
     GLuint program;// OpenGL程序对象句柄，用于管理着色器程序
@@ -203,8 +275,29 @@ private:
     GLint MVP_loc;//MVP矩阵uniform位置
     GLint mode_loc;//渲染模式
     GLuint VAO;
+    GLuint VAO_core=0;// 分离式属性 VAO（仅 PersistentCore 路径使用，非 Core 模式保持为 0）
+    GLuint VAO_int=0;// 传统属性 VAO（仅 PersistentExt 路径使用，属性用 IPointer 烧到 persistent_vbo）
     GLuint VBO=0;
     vector<GPUFace> m_batchOpaque,m_batchCutout,m_batchTranslucent;
+
+    // ---- Buffer 轮转状态（当前阶段仅真正启用 PersistentCore 路径）----
+    FaceBufPolicy::BufferMode mode=FaceBufPolicy::BufferMode::TriVBO;// 当前生效的缓冲策略
+    FaceBufPolicy::FenceCapability fence_cap=FaceBufPolicy::FenceCapability::None;// 当前可用的 fence 同步能力
+    GLuint persistent_vbo=0;// persistent mapped 的多 slot VBO（PersistentCore 路径使用）
+    void* mapped=nullptr;// persistent_vbo 的常驻映射指针，随对象存活直到析构
+    size_t slot_bytes=FaceBufPolicy::kSlotMinBytes;// 单个 slot 的字节数，按实测峰值动态调整
+    bool use_coherent=true;// 映射是否带 GL_MAP_COHERENT_BIT；false 时每帧写完需显式 flush
+    GLsync fences[FaceBufPolicy::kSlotCount]={};// 各 slot 最近一次使用后插入的 fence，用于判断 GPU 是否已读完
+    uint64_t frame_counter=0;// 帧序号，用于 slot 轮转与周期性扩容检查
+    int overflow_streak=0;// 连续 total 超出 slot_bytes 的帧数
+    bool use_fallback_permanently=false;// 重建失败后永久退化到 fallback 路径
+    bool slot_bytes_exhausted=false;// slot 已达 kSlotMaxBytes 上限，不再尝试扩容
+    std::array<size_t,FaceBufPolicy::kAdaptiveCheck> m_peakRing{};// 最近若干帧 total 的环形缓冲，用于估算峰值
+    size_t m_peakIdx=0;// m_peakRing 的写入位置
+    size_t fallback_alloc=0;// fallback 复用的 VBO 当前已预分配的字节数
+    GLuint tri_vbo[FaceBufPolicy::kSlotCount]={};// TriVBO 路径的三个轮转 VBO，懒创建（首次真正需要时才生成）
+    size_t tri_alloc[FaceBufPolicy::kSlotCount]={};// 各 TriVBO slot 当前已预分配的字节数，用于判断是否需要扩容
+    GLint textureSampler_loc=-1;// textureSampler 的 uniform 位置，init 时缓存以避免每帧查询
 
     /// @brief 扫描一层纹理的 alpha 通道，判定该方块的渲染分类
     /// @param rgba 指向 RGBA8 像素数据，长度至少 pixels*4
@@ -364,6 +457,8 @@ private:
         }
         return true;
     }
+    // 计时诊断已停用：draw() 中不再使用，保留代码供将来排查
+    /*
     // 轻量环形计时器：每帧记录一次，每 60 帧输出一行统计到 stderr
     struct BufTimer {
         static constexpr int N=300;
@@ -399,6 +494,345 @@ private:
         }
     };
     BufTimer t_opaque{"opaque"},t_inst{"inst"},t_trans{"trans"};
+    */
+
+    /// @brief 为 PersistentCore 路径创建 persistent mapped 的多 slot VBO 与分离式属性 VAO
+    /// @return 创建成功返回 true；存储或映射分配失败返回 false（调用方应退回 TriVBO 路径）
+    /// @note 先尝试带 GL_MAP_COHERENT_BIT 的映射，不支持时重做 glBufferStorage 去掉该位，
+    ///       改为每帧写完显式 glFlushMappedBufferRange。失败分支会就地回收半成品资源。
+    bool init_persistent_core(){
+        slot_bytes=FaceBufPolicy::kSlotMinBytes;// 初始 12MB，运行中按实测峰值扩容
+        use_coherent=true;
+        const GLsizeiptr alloc_bytes=GLsizeiptr(slot_bytes*FaceBufPolicy::kSlotCount);
+
+        // 先清空错误队列，否则之前累积的 GL 错误会让下面两次探测的结果失去意义
+        while(glGetError()!=GL_NO_ERROR){}
+
+        for(int attempt=0;attempt<2;attempt++){
+            glGenBuffers(1,&persistent_vbo);
+            glBindBuffer(GL_ARRAY_BUFFER,persistent_vbo);
+            const GLbitfield flags=GL_MAP_WRITE_BIT|GL_MAP_PERSISTENT_BIT
+                |(use_coherent?GL_MAP_COHERENT_BIT:0);
+            CompatBufferStorage(GL_ARRAY_BUFFER,alloc_bytes,nullptr,flags);
+            // COHERENT 不被支持时 glBufferStorage 会直接失败，此时存储根本没分配，
+            // 只重试 glMapBufferRange 必然拿到 NULL，必须连 glBufferStorage 一起重做
+            if(glGetError()==GL_NO_ERROR){
+                mapped=glMapBufferRange(GL_ARRAY_BUFFER,0,alloc_bytes,flags);
+                if(mapped)break;
+            }
+            if(persistent_vbo){ glDeleteBuffers(1,&persistent_vbo); persistent_vbo=0; }
+            mapped=nullptr;
+            if(attempt==0){ use_coherent=false; continue; }
+            return false;// 两种 flags 组合都失败，放弃 persistent 路径
+        }
+
+        glGenVertexArrays(1,&VAO_core);
+        glBindVertexArray(VAO_core);
+        // GPUFace 全为整数字段，必须用整数版 glVertexAttribIFormat（4 参数），不能用浮点版
+        glVertexAttribIFormat(0,3,GL_INT,offsetof(GPUFace,position));
+        glVertexAttribIFormat(1,2,GL_UNSIGNED_SHORT,offsetof(GPUFace,delta));
+        glVertexAttribIFormat(2,1,GL_UNSIGNED_SHORT,offsetof(GPUFace,id));
+        glVertexAttribIFormat(3,1,GL_UNSIGNED_BYTE,offsetof(GPUFace,sv));
+        glVertexAttribIFormat(4,1,GL_UNSIGNED_BYTE,offsetof(GPUFace,face));
+        for(GLuint i=0;i<5;i++){
+            glVertexAttribBinding(i,0);
+            glEnableVertexAttribArray(i);
+        }
+        glVertexBindingDivisor(0,1);// 实例化渲染的前提：漏设会让每个实例都读同一份顶点 0
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER,0);
+        return true;
+    }
+
+    /// @brief 为 PersistentExt 路径创建 persistent mapped VBO 与 IPointer 版 VAO
+    /// @return 创建成功返回 true；存储或映射分配失败返回 false（调用方应回落 TriVBO）
+    /// @note 与 init_persistent_core 的差异只在顶点属性绑定方式：ES 3.0/3.1 没有
+    ///       glVertexAttribIFormat / glBindVertexBuffer，只能用 glVertexAttribIPointer。
+    bool init_persistent_ext(){
+        slot_bytes=FaceBufPolicy::kSlotMinBytes;
+        use_coherent=true;
+        const GLsizeiptr alloc_bytes=GLsizeiptr(slot_bytes*FaceBufPolicy::kSlotCount);
+
+        while(glGetError()!=GL_NO_ERROR){}
+
+        for(int attempt=0;attempt<2;attempt++){
+            glGenBuffers(1,&persistent_vbo);
+            glBindBuffer(GL_ARRAY_BUFFER,persistent_vbo);
+            const GLbitfield flags=GL_MAP_WRITE_BIT|GL_MAP_PERSISTENT_BIT
+                |(use_coherent?GL_MAP_COHERENT_BIT:0);
+            CompatBufferStorage(GL_ARRAY_BUFFER,alloc_bytes,nullptr,flags);
+            if(glGetError()==GL_NO_ERROR){
+                mapped=glMapBufferRange(GL_ARRAY_BUFFER,0,alloc_bytes,flags);
+                if(mapped)break;
+            }
+            if(persistent_vbo){ glDeleteBuffers(1,&persistent_vbo); persistent_vbo=0; }
+            mapped=nullptr;
+            if(attempt==0){ use_coherent=false; continue; }
+            return false;
+        }
+
+        // 传统属性 VAO：用现有辅助函数一次性建状态（enable 与 divisor 都是 VAO 状态，设一次即可）
+        glGenVertexArrays(1,&VAO_int);
+        glBindVertexArray(VAO_int);
+        glBindBuffer(GL_ARRAY_BUFFER,persistent_vbo);// 必须绑定：辅助函数内部的 IPointer 会记录当前 GL_ARRAY_BUFFER
+        VertexAttribIPointer(0,3,GL_INT,            sizeof(GPUFace),offsetof(GPUFace,position));
+        VertexAttribIPointer(1,2,GL_UNSIGNED_SHORT, sizeof(GPUFace),offsetof(GPUFace,delta));
+        VertexAttribIPointer(2,1,GL_UNSIGNED_SHORT, sizeof(GPUFace),offsetof(GPUFace,id));
+        VertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),offsetof(GPUFace,sv));
+        VertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),offsetof(GPUFace,face));
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER,0);
+        return true;
+    }
+
+    /// @brief 创建一个 fence 对象，按 fence_cap 选择核心入口或 APPLE 扩展入口
+    /// @return 成功返回 fence 句柄；无 fence 能力时返回 nullptr
+    /// @note glFenceSync 是 ES 3.2 才进入核心的，3.0/3.1 上必须走 glFenceSyncAPPLE，
+    ///       两者混用会出现函数指针为空导致的崩溃。
+    GLsync fence_create(){
+        if(fence_cap==FaceBufPolicy::FenceCapability::Core)
+            return glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+#ifdef GL_APPLE_sync
+        if(fence_cap==FaceBufPolicy::FenceCapability::AppleSync)
+            return glFenceSyncAPPLE(GL_SYNC_GPU_COMMANDS_COMPLETE_APPLE,0);
+#endif
+        return nullptr;
+    }
+
+    /// @brief 删除 fence 对象，按 fence_cap 选择核心入口或 APPLE 扩展入口
+    /// @param s 待删除的 fence，允许传入 nullptr
+    void fence_delete(GLsync s){
+        if(!s)return;
+        if(fence_cap==FaceBufPolicy::FenceCapability::Core){
+            glDeleteSync(s);
+            return;
+        }
+#ifdef GL_APPLE_sync
+        glDeleteSyncAPPLE(s);
+#endif
+    }
+
+    /// @brief 等待或轮询 fence 状态，按 fence_cap 选择核心入口或 APPLE 扩展入口
+    /// @param s 待查询的 fence
+    /// @param flags 核心语义的等待标志，例如 GL_SYNC_FLUSH_COMMANDS_BIT；传 0 表示非阻塞轮询
+    /// @param timeout 纳秒级超时；纯轮询时传 0
+    /// @return GL_ALREADY_SIGNALED / GL_CONDITION_SATISFIED / GL_TIMEOUT_EXPIRED 等；
+    ///         s 为空时直接返回 GL_ALREADY_SIGNALED（视作无需等待）
+    GLenum fence_wait(GLsync s,GLbitfield flags,GLuint64 timeout){
+        if(!s)return GL_ALREADY_SIGNALED;
+        if(fence_cap==FaceBufPolicy::FenceCapability::Core)
+            return glClientWaitSync(s,flags,timeout);
+#ifdef GL_APPLE_sync
+        // APPLE 扩展的 flush 位是 GL_SYNC_FLUSH_COMMANDS_BIT_APPLE，与核心常量不同名，
+        // 必须显式转译后再传，不能把核心 flags 直接透传
+        GLbitfield apple_flags=0;
+        if(flags&GL_SYNC_FLUSH_COMMANDS_BIT)apple_flags|=GL_SYNC_FLUSH_COMMANDS_BIT_APPLE;
+        return glClientWaitSyncAPPLE(s,apple_flags,timeout);
+#else
+        return GL_ALREADY_SIGNALED;
+#endif
+    }
+
+    /// @brief 在 kSlotCount 个 slot 中挑一个 GPU 已经读完的
+    /// @param preferred 首选起始 slot，通常是 frame_counter % kSlotCount
+    /// @return 可用 slot 下标；全部仍被 GPU 读取时返回 -1
+    /// @note 无 fence 能力时退化为直接返回 preferred，靠「3 帧前用过」降低冲突概率，不保证无冲突。
+    int pick_free_slot(int preferred){
+        if(fence_cap==FaceBufPolicy::FenceCapability::None)
+            return preferred;
+        for(int k=0;k<FaceBufPolicy::kSlotCount;k++){
+            int s=(preferred+k)%FaceBufPolicy::kSlotCount;
+            if(!fences[s])return s;
+            GLenum r=fence_wait(fences[s],0,0);// 非阻塞查询，超时与标志均为 0
+            if(r==GL_ALREADY_SIGNALED||r==GL_CONDITION_SATISFIED){
+                fence_delete(fences[s]);
+                fences[s]=nullptr;
+                return s;
+            }
+        }
+        return -1;
+    }
+
+    /// @brief 把 persistent VBO 重建到新的单 slot 容量（扩容）
+    /// @param new_slot_bytes 新的单 slot 字节数，调用方已 clamp 到 [kSlotMinBytes,kSlotMaxBytes]
+    /// @return 成功返回 true；等待超时或分配失败返回 false（调用方应退化到 fallback 路径）
+    /// @note 删除旧存储前必须确认 GPU 已读完：有 fence 时逐个等待，无 fence 能力时只能用 glFinish 兜底。
+    bool rebuild_persistent(size_t new_slot_bytes){
+        // 1. 等 GPU 读完旧存储，否则 glDeleteBuffers 可能命中正在被读取的显存
+        if(fence_cap==FaceBufPolicy::FenceCapability::None){
+            glFinish();
+        }
+        else{
+            for(int i=0;i<FaceBufPolicy::kSlotCount;i++){
+                if(!fences[i])continue;
+                GLenum r=fence_wait(fences[i],GL_SYNC_FLUSH_COMMANDS_BIT,1000000000ull);
+                if(r!=GL_ALREADY_SIGNALED&&r!=GL_CONDITION_SATISFIED)
+                    return false;// 1 秒内仍未完成，放弃本次重建，旧存储继续用
+                fence_delete(fences[i]);
+                fences[i]=nullptr;
+            }
+        }
+
+        // 2. 按新容量创建存储并建立常驻映射
+        const GLsizeiptr alloc_bytes=GLsizeiptr(new_slot_bytes*FaceBufPolicy::kSlotCount);
+        GLuint new_vbo=0;
+        glGenBuffers(1,&new_vbo);
+        glBindBuffer(GL_ARRAY_BUFFER,new_vbo);
+        const GLbitfield flags=GL_MAP_WRITE_BIT|GL_MAP_PERSISTENT_BIT
+            |(use_coherent?GL_MAP_COHERENT_BIT:0);
+        while(glGetError()!=GL_NO_ERROR){}
+        CompatBufferStorage(GL_ARRAY_BUFFER,alloc_bytes,nullptr,flags);
+        void* new_mapped=nullptr;
+        if(glGetError()==GL_NO_ERROR)
+            new_mapped=glMapBufferRange(GL_ARRAY_BUFFER,0,alloc_bytes,flags);
+        if(!new_mapped){
+            glDeleteBuffers(1,&new_vbo);
+            return false;
+        }
+
+        // 3. 替换资源：VAO_core 用的是分离式属性，不绑定具体 VBO，因此无需重建 VAO
+        if(persistent_vbo){
+            glBindBuffer(GL_ARRAY_BUFFER,persistent_vbo);
+            if(mapped)glUnmapBuffer(GL_ARRAY_BUFFER);
+            glDeleteBuffers(1,&persistent_vbo);
+        }
+        persistent_vbo=new_vbo;
+        mapped=new_mapped;
+        slot_bytes=new_slot_bytes;
+
+        // 4. 旧峰值已失去意义，清空避免下一轮检查拿残留大峰值再次触发扩容
+        m_peakRing.fill(0);
+        m_peakIdx=0;
+        return true;
+    }
+
+    /// @brief 在「不走 persistent 映射路径」时完成一帧内三个 Pass 的上传与绘制
+    /// @param bytes1 不透明批次的字节数，等于 m_batchOpaque.size()*sizeof(GPUFace)
+    /// @param bytes2 cutout 批次的字节数
+    /// @param bytes3 半透明批次的字节数
+    /// @note 稳态（容量已够）下不调用 glBufferData，只在某 slot 首次扩容那一帧分配；
+    ///       三段数据在缓冲内按 0 / bytes1 / bytes1+bytes2 连续排布。
+    ///       无异常路径，不会抛出异常；极端（单 slot 装不下）时退回原始 orphan 写法保证仍能画出。
+    void draw_fallback_frame(size_t bytes1,size_t bytes2,size_t bytes3){
+        const size_t total=bytes1+bytes2+bytes3;
+        int slot=-1;
+        GLuint target_vbo=VBO;// 默认落在共用 VBO 上，TriVBO 命中时改成该 slot 的 VBO
+        size_t off1=0,off2=bytes1,off3=bytes1+bytes2;// 三段数据在缓冲内的起始偏移
+        bool rotated=false;// 本帧是否成功走了 TriVBO 三 slot 轮转
+        bool orphan=false;// 是否命中「单 slot 都装不下」的极端兜底
+
+        if(mode==FaceBufPolicy::BufferMode::TriVBO&&total>0
+            &&total<=FaceBufPolicy::kSlotMaxBytes){
+            // 三 slot 轮转：优先挑 GPU 已读完的 slot，三个都在用时 slot 返回 -1 → 转单 VBO 兜底
+            slot=pick_free_slot(int(frame_counter%FaceBufPolicy::kSlotCount));
+            if(slot>=0){
+                rotated=true;
+                if(!tri_vbo[slot])glGenBuffers(1,&tri_vbo[slot]);// 懒创建，不进 init()
+                target_vbo=tri_vbo[slot];
+                if(tri_alloc[slot]<total){
+                    // 仅在扩容这一帧分配；向上对齐到 1MB 以减少扩容次数，且不得越过 kSlotMaxBytes
+                    const size_t align=1024ull*1024ull;
+                    const size_t want=(total+(align-1))&~(align-1);
+                    tri_alloc[slot]=min(FaceBufPolicy::kSlotMaxBytes,
+                        max(FaceBufPolicy::kSlotMinBytes,want));
+                    glBindBuffer(GL_ARRAY_BUFFER,target_vbo);
+                    glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(tri_alloc[slot]),nullptr,GL_DYNAMIC_DRAW);
+                }
+                glBindBuffer(GL_ARRAY_BUFFER,target_vbo);
+                if(bytes1)glBufferSubData(GL_ARRAY_BUFFER,GLintptr(0),GLsizeiptr(bytes1),m_batchOpaque.data());
+                if(bytes2)glBufferSubData(GL_ARRAY_BUFFER,GLintptr(bytes1),GLsizeiptr(bytes2),m_batchCutout.data());
+                if(bytes3)glBufferSubData(GL_ARRAY_BUFFER,GLintptr(bytes1+bytes2),GLsizeiptr(bytes3),m_batchTranslucent.data());
+            }
+        }
+
+        if(!rotated){
+            target_vbo=VBO;
+            if(total<=FaceBufPolicy::kSlotMaxBytes){
+                // 单 VBO 兜底：容量只增不减，稳态下零分配
+                if(fallback_alloc<total){
+                    const size_t align=1024ull*1024ull;
+                    const size_t want=(total+(align-1))&~(align-1);
+                    fallback_alloc=min(FaceBufPolicy::kSlotMaxBytes,
+                        max(FaceBufPolicy::kSlotMinBytes,want));
+                    glBindBuffer(GL_ARRAY_BUFFER,target_vbo);
+                    glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(fallback_alloc),nullptr,GL_DYNAMIC_DRAW);
+                }
+                glBindBuffer(GL_ARRAY_BUFFER,target_vbo);
+                if(bytes1)glBufferSubData(GL_ARRAY_BUFFER,GLintptr(0),GLsizeiptr(bytes1),m_batchOpaque.data());
+                if(bytes2)glBufferSubData(GL_ARRAY_BUFFER,GLintptr(bytes1),GLsizeiptr(bytes2),m_batchCutout.data());
+                if(bytes3)glBufferSubData(GL_ARRAY_BUFFER,GLintptr(bytes1+bytes2),GLsizeiptr(bytes3),m_batchTranslucent.data());
+            }
+            else{
+                orphan=true;// total 超过 kSlotMaxBytes：任何 slot 都装不下，退回原始 orphan 写法
+            }
+        }
+
+        // ---- 三个 Pass 的公共绘制段（TriVBO 与单 VBO 兜底共用）----
+        // 顺序不能颠倒：辅助函数把「当前绑定的 buffer + 属性偏移」一起烧进当前 VAO
+        glBindVertexArray(VAO);// TriVBO 不为每个 slot 单独建 VAO，复用 init() 里建好的这个
+        glBindBuffer(GL_ARRAY_BUFFER,target_vbo);
+
+        // 极端兜底：每个 Pass 各自 alloc + 上传到 0 偏移，保证任何情况下都画得出来、不崩
+        auto upload_single=[&](const void* data,size_t bytes){
+            glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(bytes),nullptr,GL_DYNAMIC_DRAW);
+            glBufferSubData(GL_ARRAY_BUFFER,GLintptr(0),GLsizeiptr(bytes),data);
+        };
+        // 重设 5 个整型属性的起始偏移：offN 每帧都在变，而 IPointer 的偏移是 VAO 里的静态状态，
+        // 因此每个 Pass 都必须整体重设一遍，否则三个 Pass 会全从同一偏移读数据，画面严重错位
+        auto set_offsets=[&](size_t off){
+            VertexAttribIPointer(0,3,GL_INT,            sizeof(GPUFace),off+offsetof(GPUFace,position));
+            VertexAttribIPointer(1,2,GL_UNSIGNED_SHORT, sizeof(GPUFace),off+offsetof(GPUFace,delta));
+            VertexAttribIPointer(2,1,GL_UNSIGNED_SHORT, sizeof(GPUFace),off+offsetof(GPUFace,id));
+            VertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),off+offsetof(GPUFace,sv));
+            VertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),off+offsetof(GPUFace,face));
+        };
+
+        // Pass 1：不透明方块——开面剔除并写深度
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glEnable(GL_CULL_FACE);
+        if(bytes1){
+            if(orphan)upload_single(m_batchOpaque.data(),bytes1);
+            set_offsets(orphan?0:off1);
+            glUniform1i(mode_loc,0);//不透明渲染模式
+            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchOpaque.size()));
+        }
+        // Pass 2：cutout——关面剔除，保留深度写入与深度测试
+        glDisable(GL_CULL_FACE);//在 if 之外，勿移入
+        if(bytes2){
+            if(orphan)upload_single(m_batchCutout.data(),bytes2);
+            set_offsets(orphan?0:off2);
+            glUniform1i(mode_loc,1);//丢弃全透明像素
+            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchCutout.size()));
+        }
+        // Pass 3：translucent——关面剔除与深度写入，保留深度测试
+        glDepthMask(GL_FALSE);//在 if 之外，勿移入
+        if(bytes3){
+            if(orphan)upload_single(m_batchTranslucent.data(),bytes3);
+            set_offsets(orphan?0:off3);
+            glUniform1i(mode_loc,2);//完整绘制
+            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchTranslucent.size()));
+        }
+        glDepthMask(GL_TRUE);
+        glBindVertexArray(0);
+
+        // TriVBO 与 persistent 路径共用同一组 fences[] 是安全的：mode 在 init() 后运行期不再改变，
+        // 两者不可能同时活跃，因此不会互相覆盖对方的 fence 记录。
+        if(rotated){
+            if(fences[slot]){ fence_delete(fences[slot]); fences[slot]=nullptr; }
+            fences[slot]=fence_create();
+        }
+        frame_counter++;// 三个分支各自递增一次，draw() 里不再重复递增
+
+        // 临时诊断：确认真的走到了 TriVBO 路径（只打一次），用于区分「走了 TriVBO 但帧率没变」
+        // static bool tri_path_logged=false;
+        // if(rotated&&!tri_path_logged){
+        //     tri_path_logged=true;
+        //     std::fprintf(stderr,"[F3r] using TriVBO path\n");
+        //     Log(format("[F3r] using TriVBO path"));// 额外写一份到日志文件，Android 端靠它取证
+        // }
+    }
+
 public:
     int init()// 初始化函数：创建着色器程序并设置渲染状态
     {
@@ -430,15 +864,62 @@ public:
         // 解绑VAO（可选，但推荐）
         glBindVertexArray(0);
 
+        // ---- 探测 Buffer 轮转策略与 fence 能力 ----
+        // 每次判断直接读 GLES_minor_version，不缓存副本，用 >= 兼容将来出现的更高 minor
+#ifdef GL_APPLE_sync
+        // 只有当前 GL 头真的声明了 APPLE_sync 入口时，才允许走该分支，
+        // 否则运行时虽然能探测到扩展字符串，却没有可调用的函数
+        const bool can_apple_sync=FaceBufPolicy::has_extension("GL_APPLE_sync");
+#else
+        const bool can_apple_sync=false;
+#endif
+        if(GLES_minor_version>=2){
+            mode=FaceBufPolicy::BufferMode::PersistentCore;
+            fence_cap=FaceBufPolicy::FenceCapability::Core;
+        }
+        else if(FaceBufPolicy::has_extension("GL_EXT_buffer_storage")
+                &&ResolveCompatBufferStorage()!=nullptr){
+            // 扩展字符串存在但入口不可解析时直接回落，不浪费一次注定失败的初始化
+            mode=FaceBufPolicy::BufferMode::PersistentExt;
+            fence_cap=can_apple_sync
+                ?FaceBufPolicy::FenceCapability::AppleSync
+                :FaceBufPolicy::FenceCapability::None;
+            if(!init_persistent_ext())mode=FaceBufPolicy::BufferMode::TriVBO;
+        }
+        else{
+            mode=FaceBufPolicy::BufferMode::TriVBO;
+            fence_cap=can_apple_sync
+                ?FaceBufPolicy::FenceCapability::AppleSync
+                :FaceBufPolicy::FenceCapability::None;
+        }
 
+        // 三条路径均已实装：PersistentCore/PersistentExt 走 persistent mapped 多 slot 轮转，
+        // TriVBO 由 draw_fallback_frame 承载
+        if(mode==FaceBufPolicy::BufferMode::PersistentCore&&!init_persistent_core()){
+            mode=FaceBufPolicy::BufferMode::TriVBO;// 分配失败退回 TriVBO 路径，保证不崩溃
+        }
+
+        textureSampler_loc=GetUniformLocation(program,"textureSampler");// 缓存 uniform 位置，避免每帧查询
+        // 以下 stderr/LOGI 输出已停用：与下方 Log 信息完全重复，且 Android 端无法取到 stderr；
+        // 原输出为 "[Face_3D_renderer] mode=%d fence=%d slot_bytes=%zu coherent=%d"，保留以便回溯
+// #ifdef _WIN32
+//         std::fprintf(stderr,"[Face_3D_renderer] mode=%d fence=%d slot_bytes=%zu coherent=%d\n",
+//             (int)mode,(int)fence_cap,slot_bytes,(int)use_coherent);
+// #elif defined(__ANDROID__)
+// 		LOGI("[Face_3D_renderer] mode=%d fence=%d slot_bytes=%zu coherent=%d",
+// 			(int)mode,(int)fence_cap,slot_bytes,(int)use_coherent);
+// #endif
+        //调试阶段也写一份log到Log()中。注意Log是传入单个字符串
+		//Log(format("[Face_3D_renderer] mode={} fence={} slot_bytes={} coherent={}",
+		//	(int)mode,(int)fence_cap,slot_bytes,(int)use_coherent));
         return GL_TRUE;
     }
 
     void draw()// 绘制函数：每帧执行
     {
-        glEnable(GL_CULL_FACE);
+        // glEnable(GL_CULL_FACE);// 冗余：三个分支各自会设置完整的面剔除状态，保留以便回溯
         glUseProgram(program);  // 激活已链接的着色器程序
-        glBindVertexArray(VAO);// 绑定VAO（包含了VBO/EBO设置和顶点属性配置）
+        // VAO 绑定已移入各绘制分支：Core 用 VAO_core，fallback 用 VAO
 
         mat4 mvp=MVP_matrix();//获取MVP矩阵
         glUniformMatrix4fv(MVP_loc,1,GL_FALSE,mvp.data());//传递MVP矩阵到着色器
@@ -447,9 +928,8 @@ public:
         // 绑定纹理
         glActiveTexture(GL_TEXTURE0);//指定激活纹理单元0
         glBindTexture(GL_TEXTURE_2D_ARRAY,textureId);
-        // 设置纹理采样器uniform
-        GLint textureLoc=GetUniformLocation(program,"textureSampler");
-        glUniform1i(textureLoc,0);  // 使用纹理单元0
+        // 设置纹理采样器uniform（位置已在 init 中缓存）
+        glUniform1i(textureSampler_loc,0);  // 使用纹理单元0
 
         //接下来进行测试：总渲染区块数为625，程序开始30秒后，CPU端停止计算区块或GPU停止渲染
         //接下来进行新的测试：程序开始15秒后，CPU端停止计算与上传区块，GPU端继续渲染：
@@ -519,47 +999,187 @@ public:
             }
         }
         //}
-        glBindBuffer(GL_ARRAY_BUFFER,VBO);
-        // Pass 1：不透明方块 —— 原有配置不变（每帧显式重置，修复旧代码 CULL_FACE 未恢复的泄漏）
-        glEnable(GL_DEPTH_TEST);
-        glDepthMask(GL_TRUE);
-        glEnable(GL_CULL_FACE);
-        if(!m_batchOpaque.empty()){
-            size_t bytes=m_batchOpaque.size()*sizeof(GPUFace);
-            glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);      // orphan
-            glBufferData(GL_ARRAY_BUFFER,bytes,m_batchOpaque.data(),GL_DYNAMIC_DRAW);
-            glUniform1i(mode_loc,0);//不透明渲染模式
-            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchOpaque.size());
+        // ---- 上传与绘制：PersistentCore 走多 slot 轮转，其余情况保持原始 orphan 路径 ----
+        const size_t bytes1=m_batchOpaque.size()*sizeof(GPUFace);
+        const size_t bytes2=m_batchCutout.size()*sizeof(GPUFace);
+        const size_t bytes3=m_batchTranslucent.size()*sizeof(GPUFace);
+        const size_t total=bytes1+bytes2+bytes3;
+
+        int slot=-1;
+        size_t off1=0,off2=0,off3=0;
+        bool use_core=false;
+        bool use_ext=false;
+
+        if(total>0&&(mode==FaceBufPolicy::BufferMode::PersistentCore
+                   ||mode==FaceBufPolicy::BufferMode::PersistentExt)
+            &&mapped&&!use_fallback_permanently){
+            if(total>slot_bytes){
+                // L1：单帧溢出先走 fallback；连续多帧溢出才尝试扩容（L2）
+                if(++overflow_streak>=FaceBufPolicy::kOverflowTrigger){
+                    overflow_streak=0;
+                    const size_t new_bytes=min(FaceBufPolicy::kSlotMaxBytes,
+                        max(FaceBufPolicy::kSlotMinBytes,
+                            size_t(slot_bytes*FaceBufPolicy::kGrowthFactor)));
+                    if(new_bytes==slot_bytes){
+                        slot_bytes_exhausted=true;// 已达上限，重建无意义，之后固定走 fallback
+                    }
+                    else if(!rebuild_persistent(new_bytes)){
+                        use_fallback_permanently=true;// L3：分配失败，本进程永久退化
+                    }
+                }
+            }
+            else{
+                overflow_streak=0;
+                m_peakRing[m_peakIdx++]=total;
+                m_peakIdx%=FaceBufPolicy::kAdaptiveCheck;
+                if(!slot_bytes_exhausted&&frame_counter!=0
+                    &&frame_counter%FaceBufPolicy::kAdaptiveCheck==0){
+                    size_t peak=0;
+                    for(size_t v:m_peakRing)if(v>peak)peak=v;
+                    if(peak>size_t(slot_bytes*FaceBufPolicy::kAdaptiveWatermark)){
+                        const size_t new_bytes=min(FaceBufPolicy::kSlotMaxBytes,
+                            max(FaceBufPolicy::kSlotMinBytes,
+                                size_t(slot_bytes*FaceBufPolicy::kGrowthFactor)));
+                        if(new_bytes==slot_bytes)slot_bytes_exhausted=true;
+                        else rebuild_persistent(new_bytes);
+                    }
+                }
+                slot=pick_free_slot(int(frame_counter%FaceBufPolicy::kSlotCount));
+                if(slot>=0){
+                    if(mode==FaceBufPolicy::BufferMode::PersistentCore)use_core=true;
+                    else use_ext=true;
+                }
+            }
         }
 
-        // Pass 2：cutout —— 禁用面剔除，保留深度写入与深度测试
-        glDisable(GL_CULL_FACE);
-        if(!m_batchCutout.empty()){
-            size_t bytes=m_batchCutout.size()*sizeof(GPUFace);
-            glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);      // orphan
-            glBufferData(GL_ARRAY_BUFFER,bytes,m_batchCutout.data(),GL_DYNAMIC_DRAW);
-            glUniform1i(mode_loc,1);//丢弃全透明像素
-            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchCutout.size());
+        if(use_core){
+            off1=size_t(slot)*slot_bytes;
+            off2=off1+bytes1;
+            off3=off2+bytes2;
+            if(bytes1)memcpy((char*)mapped+off1,m_batchOpaque.data(),bytes1);
+            if(bytes2)memcpy((char*)mapped+off2,m_batchCutout.data(),bytes2);
+            if(bytes3)memcpy((char*)mapped+off3,m_batchTranslucent.data(),bytes3);
+            // 非 COHERENT 映射必须显式 flush，否则 GPU 可能读到旧数据
+            if(!use_coherent)glFlushMappedBufferRange(GL_ARRAY_BUFFER,GLintptr(off1),GLsizeiptr(total));
+
+            // 分离式属性下 glBindVertexBuffer 改的是「当前绑定 VAO」的 binding 槽，
+            // 必须先绑 VAO_core，否则写不到它，三个 Pass 会全从 slot 起点读
+            glBindVertexArray(VAO_core);
+
+            // Pass 1：不透明方块——开面剔除并写深度
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(GL_TRUE);
+            glEnable(GL_CULL_FACE);
+            if(bytes1){
+                glBindVertexBuffer(0,persistent_vbo,GLintptr(off1),sizeof(GPUFace));
+                glUniform1i(mode_loc,0);//不透明渲染模式
+                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchOpaque.size()));
+            }
+            // Pass 2：cutout——关面剔除，保留深度写入与深度测试
+            glDisable(GL_CULL_FACE);
+            if(bytes2){
+                glBindVertexBuffer(0,persistent_vbo,GLintptr(off2),sizeof(GPUFace));
+                glUniform1i(mode_loc,1);//丢弃全透明像素
+                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchCutout.size()));
+            }
+            // Pass 3：translucent——关面剔除与深度写入，保留深度测试
+            glDepthMask(GL_FALSE);
+            if(bytes3){
+                glBindVertexBuffer(0,persistent_vbo,GLintptr(off3),sizeof(GPUFace));
+                glUniform1i(mode_loc,2);//完整绘制
+                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchTranslucent.size()));
+            }
+            glDepthMask(GL_TRUE);
+            glBindVertexArray(0);
+
+            // 绘制提交后立即插入 fence，下次复用到该 slot 前先查它是否已 signal
+            fence_delete(fences[slot]);
+            fences[slot]=fence_create();
+            frame_counter++;
+
+            // 临时诊断：确认真的走到了 Core 分支（只打一次）
+            // static bool core_path_logged=false;
+            // if(!core_path_logged){
+            //     core_path_logged=true;
+            //     std::fprintf(stderr,"[F3r] using Core path\n");
+            //     Log(format("[F3r] using Core path"));// 额外写一份到日志文件，Android 端靠它取证
+            // }
         }
+        else if(use_ext){
+            // 必须重新 bind：rebuild_persistent 会删除旧 persistent_vbo，
+            // VAO_int 里记录的 buffer 名随之失效；glVertexAttribIPointer
+            // 记录的是调用瞬间 GL_ARRAY_BUFFER 上的 buffer，靠这两步自愈。
+            glBindVertexArray(VAO_int);
+            glBindBuffer(GL_ARRAY_BUFFER,persistent_vbo);
 
-        // Pass 3：translucent —— 禁用面剔除与深度写入，保留深度测试
-        glDepthMask(GL_FALSE);
-        if(!m_batchTranslucent.empty()){
-            size_t bytes=m_batchTranslucent.size()*sizeof(GPUFace);
-            glBufferData(GL_ARRAY_BUFFER,bytes,nullptr,GL_DYNAMIC_DRAW);      // orphan
-            glBufferData(GL_ARRAY_BUFFER,bytes,m_batchTranslucent.data(),GL_DYNAMIC_DRAW);
-            glUniform1i(mode_loc,2);//完整绘制
-            glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,m_batchTranslucent.size());
+            // Pass 1：不透明方块——开面剔除并写深度
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(GL_TRUE);
+            glEnable(GL_CULL_FACE);
+            if(bytes1){
+                glVertexAttribIPointer(0,3,GL_INT,            sizeof(GPUFace),(const void*)(off1+offsetof(GPUFace,position)));
+                glVertexAttribIPointer(1,2,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off1+offsetof(GPUFace,delta)));
+                glVertexAttribIPointer(2,1,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off1+offsetof(GPUFace,id)));
+                glVertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off1+offsetof(GPUFace,sv)));
+                glVertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off1+offsetof(GPUFace,face)));
+                glUniform1i(mode_loc,0);//不透明渲染模式
+                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchOpaque.size()));
+            }
+            // Pass 2：cutout——关面剔除，保留深度写入与深度测试
+            glDisable(GL_CULL_FACE);//在 if 之外，勿移入
+            if(bytes2){
+                glVertexAttribIPointer(0,3,GL_INT,            sizeof(GPUFace),(const void*)(off2+offsetof(GPUFace,position)));
+                glVertexAttribIPointer(1,2,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off2+offsetof(GPUFace,delta)));
+                glVertexAttribIPointer(2,1,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off2+offsetof(GPUFace,id)));
+                glVertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off2+offsetof(GPUFace,sv)));
+                glVertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off2+offsetof(GPUFace,face)));
+                glUniform1i(mode_loc,1);//丢弃全透明像素
+                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchCutout.size()));
+            }
+            // Pass 3：translucent——关面剔除与深度写入，保留深度测试
+            glDepthMask(GL_FALSE);
+            if(bytes3){
+                glVertexAttribIPointer(0,3,GL_INT,            sizeof(GPUFace),(const void*)(off3+offsetof(GPUFace,position)));
+                glVertexAttribIPointer(1,2,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off3+offsetof(GPUFace,delta)));
+                glVertexAttribIPointer(2,1,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off3+offsetof(GPUFace,id)));
+                glVertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off3+offsetof(GPUFace,sv)));
+                glVertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off3+offsetof(GPUFace,face)));
+                glUniform1i(mode_loc,2);//完整绘制
+                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchTranslucent.size()));
+            }
+            glDepthMask(GL_TRUE);
+            glBindVertexArray(0);
+
+            if(fences[slot]){ fence_delete(fences[slot]); fences[slot]=nullptr; }
+            fences[slot]=fence_create();
+            frame_counter++;
         }
-
-        glDepthMask(GL_TRUE);
-
-        // 解绑VAO（可选）
-        glBindVertexArray(0);
+        else{
+            // 非 persistent 路径：TriVBO 三 slot 轮转 / 单 VBO 兜底统一交给 draw_fallback_frame，
+            // frame_counter 由该函数内部递增一次，此处不要重复递增
+            draw_fallback_frame(bytes1,bytes2,bytes3);
+        }
     }
 
     ~Face_3D_renderer()// 清理函数：释放资源
     {
+        // persistent 资源：先删 fence，再解映射并释放 VBO，最后删分离式 VAO
+        for(int i=0;i<FaceBufPolicy::kSlotCount;i++){
+            if(fences[i]){ fence_delete(fences[i]); fences[i]=nullptr; }
+        }
+        if(persistent_vbo){
+            glBindBuffer(GL_ARRAY_BUFFER,persistent_vbo);
+            if(mapped){ glUnmapBuffer(GL_ARRAY_BUFFER); mapped=nullptr; }
+            glDeleteBuffers(1,&persistent_vbo);
+            persistent_vbo=0;
+        }
+        if(VAO_core){ glDeleteVertexArrays(1,&VAO_core); VAO_core=0; }
+        if(VAO_int){ glDeleteVertexArrays(1,&VAO_int); VAO_int=0; }
+        // TriVBO 的三个轮转 VBO：存在才删（可能从未创建）；VAO 仍被 fallback 路径使用，不在此删除
+        for(int i=0;i<FaceBufPolicy::kSlotCount;i++){
+            if(tri_vbo[i]){ glDeleteBuffers(1,&tri_vbo[i]); tri_vbo[i]=0; }
+        }
+        // 原有 VAO/VBO/program/textureId 照常删除（VAO 是 fallback 用，不在 mode 条件里）
         glDeleteVertexArrays(1,&VAO);
         glDeleteBuffers(1,&VBO);  // 新增
         glDeleteProgram(program);  // 删除着色器程序对象
@@ -1744,7 +2364,6 @@ void draw(Primitive type,ivec2 pos,ivec2 dim,int r,vec4 inside_color={1,1,1,1},
 }
 
 void Init(){
-    player.init();
     F3r.init();
     tr.init();
     l2r.init();
@@ -1759,7 +2378,11 @@ void Init(){
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
 #ifdef __ANDROID__
-    if(first_run==0){
+    // 触发条件：从未初始化过，或本地数据版本与当前程序版本不一致。
+    // 用 != 而非 >：降级安装时同样重新同步，此时 asset 内数据与安装包一致，覆盖无害。
+    // 不能复用 first_run 承载这个语义：SMS3Dmap.cpp 中仍靠它判断是否首次运行以决定日志输出。
+    const bool need_sync=(first_run==0)||(data_version!=GameVersion);
+    if(need_sync){
         stage.world.message.set("正在加载区块数据","首次加载初始化中");
         renderFrame(false);
         create_directories(Path("region"));
@@ -1775,15 +2398,45 @@ void Init(){
 
         stage.world.message.set("正在加载地图点位数据","首次加载初始化中");
         renderFrame(false);
+        // 覆盖前先读出旧点位表：location.txt 在应用内可被用户增删（locations_struct::save），
+        // 若直接全量覆盖会吞掉用户自建点位，因此覆盖后需要把差集补回去
+        vector<Location> old_locations;
+        {
+            ifstream fin(ePath("location.txt"));
+            if(fin) old_locations=read_locations_from_stream(fin);
+        }
+
         auto Locations=loadAsset("location.txt");
-        ofstream fout(ePath("location.txt"),ios::binary);
-        if(!fout)
-            throw runtime_error(
-                "打开应用专属外部存储路径：\""+ePath("location.txt").string()+"\"失败");
-        fout.write((const char*)Locations.data(),Locations.size());
+        const string new_text(Locations.begin(),Locations.end());
+        {
+            // 显式关闭写入流，否则后面以 ios::app 追加时缓冲区可能尚未落盘
+            ofstream fout(ePath("location.txt"),ios::binary);
+            if(!fout)
+                throw runtime_error(
+                    "打开应用专属外部存储路径：\""+ePath("location.txt").string()+"\"失败");
+            fout.write((const char*)Locations.data(),Locations.size());
+            fout.close();
+        }
+
+        // 以 asset 版本为准，再把旧文件中不存在于新版本的点位追加回去：
+        // 官方新增或修正的点位能生效，用户自建的点位也不会消失。
+        // 用 (x,y,z,id,name) 全等判断差集，避免重复追加；点位数量很小，开销可忽略。
+        // 注意 read_locations_from_stream 取非 const 引用，不能直接传临时流，必须先落地为具名变量
+        istringstream new_in(new_text);
+        const vector<Location> new_locations=read_locations_from_stream(new_in);
+        const unordered_set<Location> exist(new_locations.begin(),new_locations.end());
+        ofstream append(ePath("location.txt"),ios::app);
+        if(append)
+            for(const auto& loc:old_locations){
+                if(exist.count(loc))continue;
+                append<<loc.x<<' '<<loc.y<<' '<<loc.z<<' '<<loc.id<<' '<<loc.name<<'\n';
+            }
 
         stage.world.message.close();
+        // 全部成功后才落标记：中途 throw 时 data_version 保持旧值，下次启动自动重试
+        data_version=GameVersion;
         first_run=1;
+        user_data.save();// 立刻落盘，避免同步完成后立即被系统回收导致下次重复同步
     }
     region_init.release(3);
     region_inited=true;
@@ -2347,7 +3000,7 @@ public:
                 bool cmd=true;
                 try{ cmd=command_compliter(stage.world.chat_text.read()); }
                 catch(const exception& e){ stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error}); }
-                if(!cmd)stage.world.message.set("目前不支持聊天，只支持部分指令，同MC，但省略target参数","提示",{Config::confirm});
+                if(!cmd)stage.world.message.set("目前不支持聊天，只支持部分指令，同MC，但省略target参数。可输入/help获取帮助","提示",{Config::confirm});
                 stage.world.chat_text.write("");
             }
             else{

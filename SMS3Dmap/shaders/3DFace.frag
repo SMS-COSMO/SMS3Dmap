@@ -1,7 +1,7 @@
 #version 300 es
-precision mediump float;
-precision mediump int;
-precision mediump sampler2DArray;
+precision highp float;
+precision highp int;
+precision highp sampler2DArray;
 uniform int mode;
 flat in int v_face;
 flat in int v_layer;

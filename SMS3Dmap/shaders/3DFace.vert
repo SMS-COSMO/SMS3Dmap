@@ -1,6 +1,6 @@
 #version 300 es
-precision mediump float;
-precision mediump int;
+precision highp float;
+precision highp int;
 uniform mat4 MVP;
 layout(location=0) in ivec3 position;
 layout(location=1) in ivec2 delta;
