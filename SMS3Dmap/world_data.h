@@ -56,6 +56,7 @@ struct android_app* g_app=nullptr;
 JavaVM* g_javaVM=nullptr;
 jobject g_activity=nullptr;
 #define default_font UTF_8
+#define WHEEL_DELTA 120
 #endif
 
 /// @brief 纹理分类完成门闩：初始为 0，直到 LoadTextureArray() 填充完
@@ -281,6 +282,7 @@ inline float sight_height=1.62;//视点高度
 inline float player_height=1.8;//玩家高度
 inline vec3 world_spawn={289,-53,268};//世界出生点
 inline const string GameVersion="0.3.7.0";
+inline array<Vec<uint8_t,4>,size_t(BlockType::COUNT)>block_top_average_color;//方块顶面平均颜色（用于小地图）
 /// <summary>
 /// 已成功从 assets 同步到本地存储的数据版本。
 /// 与 GameVersion 严格区分：GameVersion 表示当前程序版本，
@@ -587,6 +589,12 @@ struct player_data {
     float vy=0;
     bool w_pressing=0,a_pressing=0,s_pressing=0,d_pressing=0,space_pressing=0,shift_pressing=0;
     float advance,lateral;//前进分量与横移分量
+    /// <summary>
+    /// 鼠标滚轮待消费量，单位：Win32 原始 delta（一格 = WHEEL_DELTA = 120，向前为正）。
+    /// 由 WndProc 的 WM_MOUSEWHEEL 累加，mouse_control 每帧取走并清零。
+    /// 放在 player_data 而非 Mouse_State：滚轮与指针 id 无关，且不应被 GetCursorPos 覆写。
+    /// </summary>
+    int wheel=0;
 
     struct Mouse_State{
         bool pressing;
@@ -963,7 +971,7 @@ inline User_Data user_data;
 inline void player_data::init() {
     user_data.load();   // 文件不存在或损坏时保持默认值
     if(mode==gamemode::visitor) sight_height=1.62;
-    else sight_height=0.1;
+    else sight_height=0.14;
 }
 struct Location{
     union{
@@ -2847,13 +2855,13 @@ void control() {
         }
     }
     vec3 delta;
-#if defined(_WIN32)
-#ifndef mobile_debug
+
+#if defined(_WIN32)&&!defined(mobile_debug)
     player.advance=player.lateral=0;
 #endif
     player.advance+=player.w_pressing-player.s_pressing;
     player.lateral+=player.d_pressing-player.a_pressing;
-#endif
+
     delta+=vec3(-direct[2],0,direct[0])*player.lateral*SPEED;//向右移动
     delta+=vec3(direct[0],0,direct[2])*player.advance*SPEED;//向前移动
 
@@ -2961,7 +2969,7 @@ int command_compliter(const string& content){
                 player.mode=gamemode::visitor;
                 return true;
             }
-            sight_height=0.1;
+            sight_height=0.14;
             if(Mode==1){ player.mode=gamemode::creative; }
             else if(Mode==3){ player.mode=gamemode::spectator; }
         }else if(command=="/tp"){

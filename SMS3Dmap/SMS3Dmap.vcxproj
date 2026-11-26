@@ -201,6 +201,8 @@
   <ItemGroup>
     <None Include="packages.config" />
     <None Include="README.md" />
+    <None Include="shaders\2Dimage.frag" />
+    <None Include="shaders\2Dimage.vert" />
     <None Include="shaders\2Dline.frag" />
     <None Include="shaders\2Dline.vert" />
     <None Include="shaders\2Dpolygon.vert" />

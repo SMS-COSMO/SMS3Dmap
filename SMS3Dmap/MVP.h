@@ -20,6 +20,7 @@ using vec2=Vec<float,2>;
 using ivec3=Vec<int,3>;
 using vec3=Vec<float,3>;
 using vec4=Vec<float,4>;
+using ivec4=Vec<int,4>;
 
 template<typename T,typename U>
 static T convert_impl(U val){

@@ -396,6 +396,12 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
         if(player.ms[0].this_pos==player.ms[0].last_pos)
             gp.second_click();
         return 0;
+    case WM_MOUSEWHEEL:{
+        // lParam 是屏幕坐标，本方案按整页列表滚动、不做光标命中判断，故不使用；
+        // 累加原始 delta 而非格数，是为了兼容触摸板/高精度滚轮的小于 120 的增量
+        player.wheel+=GET_WHEEL_DELTA_WPARAM(wParam);
+        return 0;//吞掉，避免 DefWindowProc 再做默认滚动处理
+    }
     case WM_KEYDOWN:
         if(stage.page==Page::world&&stage.input.on)return 0;
         // wParam 包含按下的虚拟键码
@@ -681,13 +687,62 @@ static void handleGameMotion(android_app* app,GameActivityMotionEvent* motion) {
     }
     return;
 }
-// 处理按键事件
+// 处理物理键盘按键：键位映射与 Windows 端 WndProc 的 WM_KEYDOWN/WM_KEYUP（SMS3Dmap.cpp:405-443）保持一致
 static void handleGameKey(android_app* app,GameActivityKeyEvent* key) {
-    switch(key->keyCode){
-    case AKEYCODE_BACK:
-    case AKEYCODE_ENTER:{
-        end_text_input(false);
+    // 只有按下/抬起有意义；AKEY_EVENT_ACTION_MULTIPLE 是长按重复，忽略
+    if(key->action!=AKEY_EVENT_ACTION_DOWN&&key->action!=AKEY_EVENT_ACTION_UP)return;
+    const bool down=key->action==AKEY_EVENT_ACTION_DOWN;
+
+    // 关闭文本输入的逻辑不受输入模式影响，必须最先前处理（原逻辑保留）
+    if(down){
+        switch(key->keyCode){
+        case AKEYCODE_BACK:
+        case AKEYCODE_ENTER:
+            end_text_input(false);
+            return;
+        }
     }
+
+    // 文本输入激活时按键应交给输入法处理，不驱动角色移动（对应 Windows 端 stage.input.on 的提前返回）
+    if(stage.page==Page::world&&stage.input.on)return;
+
+    if(down){
+        switch(key->keyCode){
+        case AKEYCODE_W: player.w_pressing=true; break;
+        case AKEYCODE_A: player.a_pressing=true; break;
+        case AKEYCODE_S: player.s_pressing=true; break;
+        case AKEYCODE_D: player.d_pressing=true; break;
+        case AKEYCODE_SPACE:
+            player.space_pressing=true;
+            player.vy=8.4+player[Effect::jump_boost]*2;
+            break;
+        case AKEYCODE_SHIFT_LEFT:
+        case AKEYCODE_SHIFT_RIGHT:
+            player.shift_pressing=true;
+            if(player.mode==gamemode::visitor)sight_height=1.27;
+            break;
+        case AKEYCODE_T:
+        case AKEYCODE_SLASH:
+            // Windows 端在 KEYUP 里开聊天；Android 必须在 DOWN 打开，否则随后的 UP 会被输入法吞掉
+            if(stage.page==Page::world){
+                if(key->keyCode==AKEYCODE_SLASH)stage.world.chat_text.write("/");
+                start_text_input(stage.world.chat_text.get());
+            }
+            break;
+        }
+    }else{
+        switch(key->keyCode){
+        case AKEYCODE_W: player.w_pressing=false; break;
+        case AKEYCODE_A: player.a_pressing=false; break;
+        case AKEYCODE_S: player.s_pressing=false; break;
+        case AKEYCODE_D: player.d_pressing=false; break;
+        case AKEYCODE_SPACE: player.space_pressing=false; break;
+        case AKEYCODE_SHIFT_LEFT:
+        case AKEYCODE_SHIFT_RIGHT:
+            player.shift_pressing=false;
+            if(player.mode==gamemode::visitor)sight_height=1.62;
+            break;
+        }
     }
 }
 
@@ -735,6 +790,10 @@ static void onAppCmd(struct android_app* app,int32_t cmd) {
 
         case APP_CMD_LOST_FOCUS:
             g_animating=false;
+            // 失焦时释放所有按键状态，避免恢复后角色自行移动（对应 Windows 端 WM_KILLFOCUS）
+            player.w_pressing=player.a_pressing=player.s_pressing=player.d_pressing=false;
+            player.space_pressing=false;
+            player.shift_pressing=false;
             break;
 
         case APP_CMD_CONFIG_CHANGED:

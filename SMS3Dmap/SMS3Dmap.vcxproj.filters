@@ -146,6 +146,12 @@
       <Filter>着色器</Filter>
     </None>
     <None Include="packages.config" />
+    <None Include="shaders\2Dimage.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Dimage.vert">
+      <Filter>着色器</Filter>
+    </None>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="SMS3Dmap.rc">

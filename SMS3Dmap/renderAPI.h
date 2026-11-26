@@ -153,7 +153,7 @@ mat4 MVP_matrix(){
         last_mode!=player.mode||last_sight_height!=sight_height||first){
         float View_distance=Distance(16*Distance(view_distance+1,1),
             max(abs(player.y-(-Ydelta)),abs(player.y-(128-Ydelta))));
-        MVP=MVP_matrix(fovy/180*M_PI,aspect,0.2,View_distance,vec3(0,0,0),
+        MVP=MVP_matrix(fovy/180*M_PI,aspect,0.1,View_distance,vec3(0,0,0),
             vec4(player.x,player.y+sight_height,player.z,1),
             vec4(player.direction,0));
         last_aspect=aspect;
@@ -315,6 +315,33 @@ private:
         return hasZero?1:0;// 仅 0/255 且出现过透明 → cutout；否则全不透明
     }
 
+    /// <summary>
+    /// 清空所有 GPU 侧句柄与容量缓存，供 EGL 上下文重建后调用。
+    /// </summary>
+    /// <remarks>
+    /// 旧 EGL context 销毁后这些名字全部失效，且新上下文里的同名对象可能已被
+    /// program/texture/VAO 占用，因此绝不能对旧名字调用 glDelete*，
+    /// 只能就地置零，让后续的懒创建路径重新生成。
+    /// </remarks>
+    void reset_gpu_state(){
+        for(int i=0;i<FaceBufPolicy::kSlotCount;i++){
+            tri_vbo[i]=0;       // 旧 buffer 名可能已被其它 GL 对象复用
+            tri_alloc[i]=0;     // 必须归零，否则 draw_fallback_frame 不会重新 glBufferData
+            fences[i]=nullptr;  // 旧 GLsync 在新上下文中无意义
+        }
+        persistent_vbo=0;
+        mapped=nullptr;
+        fallback_alloc=0;
+        frame_counter=0;
+        overflow_streak=0;
+        use_fallback_permanently=false;
+        slot_bytes_exhausted=false;
+        m_peakRing.fill(0);
+        m_peakIdx=0;
+        mode=FaceBufPolicy::BufferMode::TriVBO;
+        fence_cap=FaceBufPolicy::FenceCapability::None;
+    }
+
     void LoadTextureArray(){
         const int layer_w=96;                 // 6 面 × 16px
         const int layer_h=16;
@@ -335,7 +362,7 @@ private:
 
         for(BlockType i=BlockType(1); i<BlockType::COUNT; i++){
             int width,height,channels;
-            string Path=(fs::path("textures")/fs::path(to_str(i)+".png")).string();
+            string Path=(fs::path("textures")/fs::path("block")/fs::path(to_str(i)+".png")).string();
 
             uint8_t* data;
 #ifdef __ANDROID__
@@ -365,6 +392,8 @@ private:
                 glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,
                     layer_w,layer_h,1,
                     GL_RGBA,GL_UNSIGNED_BYTE,fallback.data());
+
+				block_top_average_color[static_cast<size_t>(i)]=Vec<uint8_t,4>(127,0,127,255);
             }
             else{
                 if(width!=96||height!=16)
@@ -377,6 +406,34 @@ private:
                 glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,
                     layer_w,layer_h,1,
                     GL_RGBA,GL_UNSIGNED_BYTE,data);
+
+                
+                // ---- 计算顶面平均颜色 ----
+                constexpr int face_width=16;     // 单个面宽度
+                constexpr int face_count=6;      // 横向面数
+                constexpr int row_count=16;      // 每个面的行数
+                constexpr uint64_t pixel_count=uint64_t(face_width)*row_count; // 256
+
+                const int x0=1*face_width;       // 顶面起始列（第 2 个面）
+                uint64_t sum[4]={0,0,0,0};
+                for(int r=0; r<row_count; ++r){
+                    const uint8_t* row=data+uint64_t(r)*face_count*face_width*4;
+                    for(int c=0; c<face_width; ++c){
+                        const uint8_t* px=row+uint64_t(x0+c)*4;
+                        sum[0]+=px[0];
+                        sum[1]+=px[1];
+                        sum[2]+=px[2];
+                        sum[3]+=px[3];
+                    }
+                }
+                // 四舍五入取整，避免整数截断整体偏暗
+                block_top_average_color[static_cast<size_t>(i)]=Vec<uint8_t,4>(
+                    (sum[0]+pixel_count/2)/pixel_count,
+                    (sum[1]+pixel_count/2)/pixel_count,
+                    (sum[2]+pixel_count/2)/pixel_count,
+                    (sum[3]+pixel_count/2)/pixel_count);
+
+
                 stbi_image_free(data);
             }
         }
@@ -836,6 +893,7 @@ private:
 public:
     int init()// 初始化函数：创建着色器程序并设置渲染状态
     {
+        reset_gpu_state();// 灭屏恢复会重建 EGL 上下文，必须先丢弃上一代失效的句柄与容量缓存
         CreateProgram(program,"3DFace.vert","3DFace.frag");
         // 获取uniform位置
         MVP_loc=GetUniformLocation(program,"MVP");
@@ -1193,7 +1251,8 @@ enum class Primitive:uint8_t{
     lines_2D,lines_3D,
     polygon_2D,polygon_3D,
     rectangle_2D,
-    rounded_rectangle_2D
+    rounded_rectangle_2D,
+    image_2D
 };
 
 void draw_cursor(ivec2 pos,int height);
@@ -2363,6 +2422,316 @@ void draw(Primitive type,ivec2 pos,ivec2 dim,int r,vec4 inside_color={1,1,1,1},
     else rr2r.render_2Drounded_rectangle(pos,dim,r,inside_color,border_color,thickness);
 }
 
+// ==================== 2D 图像渲染器 ====================
+// 设计要点：
+// 1. 单张 RGBA8 图集（宽度 = GL_MAX_TEXTURE_SIZE，高度按需增长），用 smol-atlas 做矩形打包。
+// 2. set_image 时 CPU 侧倒序写入 atlas（row 0 = 视觉顶部 -> 写入 atlas 时反向），
+//    使得 atlas 行 0 对应该图块的视觉底部，与 GL 纹理 v=0 在底部的约定天然对齐。
+// 3. GPU 上传通过脏矩形增量 glTexSubImage2D 懒执行，灭屏恢复时 allocated_height 归零走全量重传。
+// 4. draw 以屏幕中心为 pos，y 向上为正，与 rectangle_2D 同款 NDC 变换。
+
+class image_renderer{
+private:
+    GLuint program=0;
+    GLuint textureID=0;
+    GLuint VAO=0,VBO=0;
+
+    GLint window_loc=-1;
+    GLint atlas_dim_loc=-1;
+    GLint sampler_loc=-1;
+
+    GLint max_texture_size=0;
+    GLint allocated_height=0;
+
+    int atlas_width=0;
+    int atlas_height=0;
+    vector<uint8_t> texture_atlas;       // RGBA8，atlas_width * atlas_height * 4
+    smol_atlas_t* rect_atlas=nullptr;
+
+    bool inited=false;
+    bool atlas_dirty=false;
+    ivec2 dirty_min{INT_MAX,INT_MAX};
+    ivec2 dirty_max{0,0};
+
+    static constexpr int pad=2;          // 图块四周留 2 像素，隔离线性过滤边缘串色
+
+    struct ImageSlot{
+        ivec2 pos;                       // 图块内实图左上角在图集中的位置（不含 pad）
+        ivec2 dim;                       // 图像内容尺寸
+        smol_atlas_item_t* item=nullptr; // sma 分配的矩形，dim 变化时才用 remove/add
+    };
+    unordered_map<size_t,ImageSlot> images;
+    size_t next_id=1;                    // 0 保留为 "注册新图" 哨兵
+
+    // 与 GPU 端 attribute 一一对应
+    struct image_2D_struct{
+        ivec2 pos;                       // 屏幕中心
+        ivec2 texture_pos;               // 图块左上角（图集坐标）
+        ivec2 texture_dim;               // 图块尺寸（像素）
+        float scale;                     // 缩放系数（1.0 = 原始像素）
+    };
+
+    // 把 src（RGBA8、行主序、row 0 = 视觉顶部）倒序写入 texture_atlas 的 pos 处。
+    // 写入后 atlas 行 0 对应该图块视觉底部，故 GL v=0 也是图块底部，无需在着色器翻转。
+    void write_pixels(const uint8_t* src,ivec2 dim,ivec2 pos){
+        const size_t row_bytes=(size_t)dim.x*4;
+        for(int r=0; r<dim.y; r++){
+            int dst_row=pos.y+(dim.y-1-r);
+            memcpy(&texture_atlas[(size_t)dst_row*atlas_width*4+(size_t)pos.x*4],
+                src+(size_t)r*row_bytes,row_bytes);
+        }
+        dirty_min.x=min(dirty_min.x,pos.x);
+        dirty_min.y=min(dirty_min.y,pos.y);
+        dirty_max.x=max(dirty_max.x,pos.x+dim.x);
+        dirty_max.y=max(dirty_max.y,pos.y+dim.y);
+        atlas_dirty=true;
+    }
+
+    // 在 atlas 中申请槽位并写入；id 的新旧由调用方判断，此处只负责填 images[id]。
+    void alloc_slot(const uint8_t* src,ivec2 dim,size_t id){
+        const int alloc_w=dim.x+pad*2;
+        const int alloc_h=dim.y+pad*2;
+        smol_atlas_item_t* item=sma_item_add(rect_atlas,alloc_w,alloc_h);
+        if(!item)throw runtime_error("图像图集已满，无法注册新图像");
+
+        const int ix=sma_item_x(item);
+        const int iy=sma_item_y(item);
+        const int new_h=iy+alloc_h;
+        if(new_h>atlas_height){
+            atlas_height=new_h;
+            texture_atlas.resize((size_t)atlas_width*atlas_height*4);
+        }
+        ivec2 pos{ix+pad,iy+pad};
+
+        // 把整个 alloc 区域刷透明，防止旧图残留被 GL_LINEAR 在边缘采到
+        for(int r=iy; r<iy+alloc_h; r++){
+            memset(&texture_atlas[(size_t)r*atlas_width*4+(size_t)ix*4],0,
+                (size_t)alloc_w*4);
+        }
+
+        write_pixels(src,dim,pos);
+
+        // 脏矩形覆盖整个 alloc 区域（含 pad），确保清空也同步到 GPU
+        dirty_min.x=min(dirty_min.x,ix);
+        dirty_min.y=min(dirty_min.y,iy);
+        dirty_max.x=max(dirty_max.x,ix+alloc_w);
+        dirty_max.y=max(dirty_max.y,iy+alloc_h);
+        atlas_dirty=true;
+
+        images[id]=ImageSlot{pos,dim,item};
+    }
+
+    // 按脏矩形增量上传；atlas_height 增长时全量重传。
+    // 调用前调用方需已 glActiveTexture(GL_TEXTURE0)。
+    void update_texture(){
+        if(!inited||!atlas_dirty)return;
+        if(atlas_height==0){ atlas_dirty=false; return; }
+
+        glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+        glBindTexture(GL_TEXTURE_2D,textureID);
+
+        if(atlas_height>allocated_height){
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,atlas_width,atlas_height,0,
+                GL_RGBA,GL_UNSIGNED_BYTE,texture_atlas.data());
+            allocated_height=atlas_height;
+        }
+        else if(dirty_min.x<dirty_max.x&&dirty_min.y<dirty_max.y){
+            const int w=dirty_max.x-dirty_min.x;
+            const int h=dirty_max.y-dirty_min.y;
+            vector<uint8_t> buf((size_t)w*h*4);
+            for(int y=0; y<h; y++){
+                memcpy(&buf[(size_t)y*w*4],
+                    &texture_atlas[(size_t)(dirty_min.y+y)*atlas_width*4
+                    +(size_t)dirty_min.x*4],
+                    (size_t)w*4);
+            }
+            glTexSubImage2D(GL_TEXTURE_2D,0,dirty_min.x,dirty_min.y,w,h,
+                GL_RGBA,GL_UNSIGNED_BYTE,buf.data());
+        }
+
+        glBindTexture(GL_TEXTURE_2D,0);
+        atlas_dirty=false;
+        dirty_min={INT_MAX,INT_MAX};
+        dirty_max={0,0};
+    }
+
+public:
+    // 注册（id==0）或更新（id!=0）一张图像，返回可用来绘制的 id。
+    size_t set_image(uint8_t* src,ivec2 dim,size_t id=0){
+        if(!inited)throw runtime_error("image_renderer 未初始化");
+        if(dim.x<=0||dim.y<=0)throw invalid_argument("图像尺寸必须为正");
+
+        if(id==0){
+            id=next_id++;
+            alloc_slot(src,dim,id);
+            return id;
+        }
+
+        auto it=images.find(id);
+        if(it==images.end()){
+            // 未注册的 id：视作用指定 id 注册；同步 next_id 防止后续冲突
+            if(id>=next_id)next_id=id+1;
+            alloc_slot(src,dim,id);
+            return id;
+        }
+
+        if(it->second.dim==dim){
+            // 同尺寸原地覆写：零分配、零 sma 操作、零 GPU 对象重建
+            write_pixels(src,dim,it->second.pos);
+        }
+        else{
+            // 尺寸变化：回收旧矩形，用同一 id 重新注册
+            sma_item_remove(rect_atlas,it->second.item);
+            images.erase(it);
+            alloc_slot(src,dim,id);
+        }
+        return id;
+    }
+
+    void render_2D_image(ivec2 pos,size_t id,float scale){
+        auto it=images.find(id);
+        if(it==images.end())return;  // 未注册 / 过渡期：静默跳过，不抛异常
+
+        glActiveTexture(GL_TEXTURE0);
+        update_texture();            // 懒上传（内部会绑定/解绑 textureID）
+        glBindTexture(GL_TEXTURE_2D,textureID);
+
+        image_2D_struct inst;
+        inst.pos=pos;
+        inst.texture_pos=it->second.pos;
+        inst.texture_dim=it->second.dim;
+        inst.scale=scale;
+
+        glUseProgram(program);
+        ErrorCheck(glGetProgramiv,glGetProgramInfoLog,program,GL_LINK_STATUS,
+            "2D图像着色器程序链接失败");
+        glUniform2i(window_loc,window_width,window_height);
+        glUniform2i(atlas_dim_loc,atlas_width,atlas_height);
+        glUniform1i(sampler_loc,0);
+
+        glBindBuffer(GL_ARRAY_BUFFER,VBO);
+        glBufferData(GL_ARRAY_BUFFER,sizeof(image_2D_struct),&inst,GL_DYNAMIC_DRAW);
+
+        glBindVertexArray(VAO);
+        glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,1);
+        glBindVertexArray(0);
+        glUseProgram(0);
+    }
+
+    void init(){
+        // 段 1：CPU 侧资源只创建一次；灭屏重建时保留 images / texture_atlas / rect_atlas
+        if(!inited){
+            glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max_texture_size);
+            atlas_width=max_texture_size;
+            atlas_height=0;
+            texture_atlas.clear();
+            rect_atlas=sma_atlas_create(atlas_width,max_texture_size);
+            if(!rect_atlas)throw runtime_error("无法创建图像图集");
+            inited=true;
+        }
+
+        // 段 2：GPU 侧对象每次重建
+        CreateProgram(program,"2Dimage.vert","2Dimage.frag");
+
+        glGenTextures(1,&textureID);
+        glBindTexture(GL_TEXTURE_2D,textureID);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+
+        window_loc=GetUniformLocation(program,"window");
+        atlas_dim_loc=GetUniformLocation(program,"atlas_dim");
+        sampler_loc=GetUniformLocation(program,"atlas");
+
+        glGenVertexArrays(1,&VAO);
+        glGenBuffers(1,&VBO);
+        glBindVertexArray(VAO);
+        glBindBuffer(GL_ARRAY_BUFFER,VBO);
+
+        VertexAttribIPointer(0,2,GL_INT,sizeof(image_2D_struct),
+            offsetof(image_2D_struct,pos));
+        VertexAttribIPointer(1,2,GL_INT,sizeof(image_2D_struct),
+            offsetof(image_2D_struct,texture_pos));
+        VertexAttribIPointer(2,2,GL_INT,sizeof(image_2D_struct),
+            offsetof(image_2D_struct,texture_dim));
+        VertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,sizeof(image_2D_struct),
+            offsetof(image_2D_struct,scale));
+
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER,0);
+        glUseProgram(0);
+
+        // 灭屏后把 CPU 侧已有图集全量推回新上下文
+        allocated_height=0;
+        atlas_dirty=true;
+        update_texture();
+    }
+
+    ~image_renderer(){
+        if(VAO)glDeleteVertexArrays(1,&VAO);
+        if(VBO)glDeleteBuffers(1,&VBO);
+        if(program)glDeleteProgram(program);
+        if(textureID)glDeleteTextures(1,&textureID);
+        if(rect_atlas)sma_atlas_destroy(rect_atlas);
+    }
+}ir;
+
+/// <summary>
+/// 注册或更新一张图像（转发到 image_renderer 单例 ir）。
+/// </summary>
+/// <param name="src">RGBA8 像素数据，行主序，row 0 = 视觉顶部，长度至少 dim.x*dim.y*4</param>
+/// <param name="dim">图像尺寸（像素）</param>
+/// <param name="id">0 表示注册新图并返回新 id；非 0 表示更新对应 id（若不存在则用该 id 注册）</param>
+/// <returns>可用于 draw 的图像 id</returns>
+/// <remarks>调用前需已执行 image_renderer::init()；否则 ir.set_image 会抛异常。</remarks>
+size_t set_image(uint8_t* src,ivec2 dim,size_t id=0){
+    return ir.set_image(src,dim,id);
+}
+
+/// <summary>
+/// 从 PNG 文件注册或更新一张图像（转发到 image_renderer 单例 ir）。
+/// </summary>
+/// <param name="p">相对于 textures/ 目录的路径，例如 "icons/heart.png"</param>
+/// <param name="id">0 表示注册新图并返回新 id；非 0 表示更新对应 id（若不存在则用该 id 注册）</param>
+/// <returns>可用于 draw 的图像 id</returns>
+/// <remarks>文件加载失败时抛 runtime_error；调用前需已执行 image_renderer::init()。</remarks>
+size_t set_image(fs::path p,size_t id=0){
+    const fs::path full=fs::path("textures")/p;
+    int w=0,h=0,ch=0;
+    uint8_t* data=nullptr;
+
+#ifdef __ANDROID__
+    try{
+        vector<uint8_t> png=loadAsset(full.string().c_str());
+        data=stbi_load_from_memory(png.data(),(int)png.size(),&w,&h,&ch,4);
+    }
+    catch(exception&){ data=nullptr; }
+#else
+    data=stbi_load(full.string().c_str(),&w,&h,&ch,4);
+#endif
+
+    if(!data)
+        throw runtime_error("无法加载图像："+full.string());
+
+    // RAII guard：即使 ir.set_image 抛异常（如图集满），stbi 分配的内存也能释放
+    struct StbiGuard{ uint8_t* d; ~StbiGuard(){ if(d) stbi_image_free(d); } } guard{data};
+
+    return ir.set_image(data,{w,h},id);
+}
+
+/// <summary>
+/// 以屏幕中心 pos 绘制一张已注册的图像。
+/// </summary>
+/// <param name="type">图元类型，必须为 Primitive::image_2D</param>
+/// <param name="pos">图像中心的屏幕像素坐标，屏幕中心为 (0,0)，y 向上为正</param>
+/// <param name="id">set_image 返回的图像 id；未注册的 id 会被静默跳过</param>
+/// <param name="scale">缩放系数。scale=1.0 时屏幕边长 = 图像原始尺寸（像素）</param>
+void draw(Primitive type,ivec2 pos,size_t id,float scale=1.0f){
+    if(type!=Primitive::image_2D)throw invalid_argument("图元种类与参数列表不符");
+    ir.render_2D_image(pos,id,scale);
+}
+
 void Init(){
     F3r.init();
     tr.init();
@@ -2371,6 +2740,7 @@ void Init(){
     pr.init();
     rr2r.init();
     r2r.init();
+	ir.init();
 
     glEnable(GL_DEPTH_TEST); //启用深度测试，确保正确的遮挡关系
     glEnable(GL_CULL_FACE);//启用面剔除，提升性能（不渲染背面）
@@ -2443,6 +2813,7 @@ void Init(){
 #endif
     locations.init();
     stage.world.message.close();
+
 }
 
 
@@ -3874,6 +4245,9 @@ void mouse_control(){
         }
     }
     for(auto i:unmentioned)moving.erase(i.first);//moving中没有该键也不会报错
+    //滚轮为一次性脉冲，先取走并清零：非列表页（如 world 页）直接丢弃，避免跨页累积
+    int wheel=player.wheel;
+    player.wheel=0;
 #ifdef _WIN32
     if(!(GetAsyncKeyState(VK_LBUTTON)&0x8000))player.ms[0].pressing=0;//防止窗口失焦时异常
 #endif
@@ -3884,7 +4258,8 @@ void mouse_control(){
         player.direction.normalize();
     }
     else if(stage.page==Page::search){
-        if(delta.y==0&&stage.search.roll_vy==0)return;
+        //必须把 wheel 纳入判据，否则滚轮量会被提前 return 吞掉
+        if(delta.y==0&&stage.search.roll_vy==0&&wheel==0)return;
         if(stage.input.on)end_text_input(false);
         if(pressing)stage.search.roll_vy=delta.y;
         stage.search.roll_y+=stage.search.roll_vy;
@@ -3893,6 +4268,9 @@ void mouse_control(){
         static int& height=click_UI.height;
         int max_height=window_height/2-pad*4-height;
         int indual_height=pad*3+height*2;
+        //滚轮直接做位移，不走 roll_vy 惯性：一格 = 一个条目行高，手感与鼠标拖动区分开。
+        //方向：向前滚(+120)表示看更靠前的条目，而 roll_y 增大等于内容上移(显示更靠后的条目)，故取负
+        stage.search.roll_y-=wheel*indual_height/WHEEL_DELTA;
         int min_y=-locations.is_origin*indual_height;
         int max_y=max<int>(-window_height/2+locations.size()*indual_height-max_height,min_y);
         stage.search.roll_y=clamp<int>(stage.search.roll_y,min_y,max_y);
@@ -3903,6 +4281,9 @@ void mouse_control(){
         stage.settings.roll_vy*=0.95;
         static int& pad=click_UI.pad;
         static int& height=click_UI.height;
+        //滚轮脉冲不参与 0.95 惯性，一格 = 一个设置条目行高（height*1.5+pad*2，用整数运算避免 double 截断警告）；
+        //方向同搜索页：向前滚(+120)表示看更靠前的条目，而 roll_y 增大等于内容上移，故取负
+        stage.settings.roll_y-=wheel*(height*3/2+pad*2)/WHEEL_DELTA;
         int max_y=max(stage.settings.roll_maxy,0);
         stage.settings.roll_y=clamp<int>(stage.settings.roll_y,0,max_y);
     }

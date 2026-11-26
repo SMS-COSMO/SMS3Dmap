@@ -12,3 +12,5 @@
 2026-11-23 05:45:40.5096181 [Face_3D_renderer] mode=2 fence=2 slot_bytes=12582912 coherent=1
 2026-11-23 05:48:05.3302937 [Face_3D_renderer] mode=2 fence=2 slot_bytes=12582912 coherent=1
 2026-11-23 10:14:08.9566421 [Face_3D_renderer] mode=2 fence=2 slot_bytes=12582912 coherent=1
+2026-11-26 05:41:13.6360108 文件"C:\project\Visual_Studio\娣变腑3D瀵艰埅鍦板浘\SMS3Dmap\SMS3Dmap.cpp"在第586行发生错误：发生异常: 无法加载图像：textures\软件图标
+2026-11-26 05:41:49.0583872 文件"C:\project\Visual_Studio\娣变腑3D瀵艰埅鍦板浘\SMS3Dmap\SMS3Dmap.cpp"在第586行发生错误：发生异常: 无法加载图像：textures\软件图标
