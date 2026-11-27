@@ -2465,10 +2465,13 @@ private:
 
     // 与 GPU 端 attribute 一一对应
     struct image_2D_struct{
-        ivec2 pos;                       // 屏幕中心
-        ivec2 texture_pos;               // 图块左上角（图集坐标）
-        ivec2 texture_dim;               // 图块尺寸（像素）
-        float scale;                     // 缩放系数（1.0 = 原始像素）
+        ivec2 pos;           // 屏幕中心（像素，屏幕中心为 (0,0)，y 向上）
+        ivec2 texture_pos;   // 图块在图集中的下边界（v=min 侧，视觉上=图块左下角）
+        ivec2 texture_dim;   // 图块视觉尺寸（像素）
+        ivec2 src_pos;       // 子矩形偏移，图块视觉左上为原点，y 向下
+        ivec2 src_dim;       // 子矩形尺寸
+        ivec2 dst_dim;       // 屏幕绘制尺寸（逻辑像素，最终再乘 scale）
+        float scale;         // 统一缩放系数
     };
 
     // 把 src（RGBA8、行主序、row 0 = 视觉顶部）倒序写入 texture_atlas 的 pos 处。
@@ -2555,6 +2558,58 @@ private:
         dirty_max={0,0};
     }
 
+    // 底层提交：所有 draw 变体最终汇聚到这里
+    // mode: 0=中心 1=左上 2=右上 3=左下 4=右下（pos 为该参考点的屏幕坐标）
+    void submit_image(ivec2 pos,size_t id,
+        ivec2 src_pos,ivec2 src_dim,ivec2 dst_dim,float scale,
+        int mode=0){
+        auto it=images.find(id);
+        if(it==images.end())return;  // 未注册 / 过渡期：静默跳过
+
+        // ---- 根据 mode 反算图像中心的屏幕坐标 ----
+        const float hw=dst_dim.x*scale*0.5f;
+        const float hh=dst_dim.y*scale*0.5f;
+        float cx=pos.x,cy=pos.y;
+        switch(mode){
+        case 1: cx+=hw; cy-=hh; break;   // pos = 左上
+        case 2: cx-=hw; cy-=hh; break;   // pos = 右上
+        case 3: cx+=hw; cy+=hh; break;   // pos = 左下
+        case 4: cx-=hw; cy+=hh; break;   // pos = 右下
+        default: break;                       // 0 或未知：pos = 中心
+        }
+        const ivec2 center{
+            (int)std::lround(cx),
+            (int)std::lround(cy)
+        };
+
+        glActiveTexture(GL_TEXTURE0);
+        update_texture();
+        glBindTexture(GL_TEXTURE_2D,textureID);
+
+        image_2D_struct inst;
+        inst.pos=center;       // <-- 使用反算后的中心
+        inst.texture_pos=it->second.pos;
+        inst.texture_dim=it->second.dim;
+        inst.src_pos=src_pos;
+        inst.src_dim=src_dim;
+        inst.dst_dim=dst_dim;
+        inst.scale=scale;
+
+        glUseProgram(program);
+        ErrorCheck(glGetProgramiv,glGetProgramInfoLog,program,GL_LINK_STATUS,
+            "2D图像着色器程序链接失败");
+        glUniform2i(window_loc,window_width,window_height);
+        glUniform2i(atlas_dim_loc,atlas_width,atlas_height);
+        glUniform1i(sampler_loc,0);
+
+        glBindBuffer(GL_ARRAY_BUFFER,VBO);
+        glBufferData(GL_ARRAY_BUFFER,sizeof(image_2D_struct),&inst,GL_DYNAMIC_DRAW);
+
+        glBindVertexArray(VAO);
+        glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,1);
+        glBindVertexArray(0);
+        glUseProgram(0);
+    }
 public:
     // 注册（id==0）或更新（id!=0）一张图像，返回可用来绘制的 id。
     size_t set_image(uint8_t* src,ivec2 dim,size_t id=0){
@@ -2588,34 +2643,24 @@ public:
         return id;
     }
 
-    void render_2D_image(ivec2 pos,size_t id,float scale){
+    // 整图：src = 全图，dst = 全图
+    void render_2D_image(ivec2 pos,size_t id,float scale,int mode=0){
         auto it=images.find(id);
-        if(it==images.end())return;  // 未注册 / 过渡期：静默跳过，不抛异常
+        if(it==images.end())return;
+        submit_image(pos,id,{0,0},it->second.dim,it->second.dim,scale,mode);
+    }
 
-        glActiveTexture(GL_TEXTURE0);
-        update_texture();            // 懒上传（内部会绑定/解绑 textureID）
-        glBindTexture(GL_TEXTURE_2D,textureID);
+    // 子矩形 1:1 按像素：dst = src_dim
+    void render_2D_image(ivec2 pos,size_t id,
+        ivec2 src_pos,ivec2 src_dim,float scale=1.0f,int mode=0){
+        submit_image(pos,id,src_pos,src_dim,src_dim,scale,mode);
+    }
 
-        image_2D_struct inst;
-        inst.pos=pos;
-        inst.texture_pos=it->second.pos;
-        inst.texture_dim=it->second.dim;
-        inst.scale=scale;
-
-        glUseProgram(program);
-        ErrorCheck(glGetProgramiv,glGetProgramInfoLog,program,GL_LINK_STATUS,
-            "2D图像着色器程序链接失败");
-        glUniform2i(window_loc,window_width,window_height);
-        glUniform2i(atlas_dim_loc,atlas_width,atlas_height);
-        glUniform1i(sampler_loc,0);
-
-        glBindBuffer(GL_ARRAY_BUFFER,VBO);
-        glBufferData(GL_ARRAY_BUFFER,sizeof(image_2D_struct),&inst,GL_DYNAMIC_DRAW);
-
-        glBindVertexArray(VAO);
-        glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,1);
-        glBindVertexArray(0);
-        glUseProgram(0);
+    // 子矩形拉伸：dst 独立
+    void render_2D_image(ivec2 pos,size_t id,
+        ivec2 src_pos,ivec2 src_dim,ivec2 dst_dim,
+        float scale=1.0f,int mode=0){
+        submit_image(pos,id,src_pos,src_dim,dst_dim,scale,mode);
     }
 
     void init(){
@@ -2655,7 +2700,13 @@ public:
             offsetof(image_2D_struct,texture_pos));
         VertexAttribIPointer(2,2,GL_INT,sizeof(image_2D_struct),
             offsetof(image_2D_struct,texture_dim));
-        VertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,sizeof(image_2D_struct),
+        VertexAttribIPointer(3,2,GL_INT,sizeof(image_2D_struct),
+            offsetof(image_2D_struct,src_pos));
+        VertexAttribIPointer(4,2,GL_INT,sizeof(image_2D_struct),
+            offsetof(image_2D_struct,src_dim));
+        VertexAttribIPointer(5,2,GL_INT,sizeof(image_2D_struct),
+            offsetof(image_2D_struct,dst_dim));
+        VertexAttribPointer(6,1,GL_FLOAT,GL_FALSE,sizeof(image_2D_struct),
             offsetof(image_2D_struct,scale));
 
         glBindVertexArray(0);
@@ -2720,16 +2771,32 @@ size_t set_image(fs::path p,size_t id=0){
     return ir.set_image(data,{w,h},id);
 }
 
-/// <summary>
-/// 以屏幕中心 pos 绘制一张已注册的图像。
-/// </summary>
-/// <param name="type">图元类型，必须为 Primitive::image_2D</param>
-/// <param name="pos">图像中心的屏幕像素坐标，屏幕中心为 (0,0)，y 向上为正</param>
-/// <param name="id">set_image 返回的图像 id；未注册的 id 会被静默跳过</param>
-/// <param name="scale">缩放系数。scale=1.0 时屏幕边长 = 图像原始尺寸（像素）</param>
-void draw(Primitive type,ivec2 pos,size_t id,float scale=1.0f){
+/// <summary>以屏幕坐标 pos 绘制整图。</summary>
+/// <param name="mode">pos 参考点：0=中心(默认) 1=左上 2=右上 3=左下 4=右下</param>
+void draw(Primitive type,ivec2 pos,size_t id,float scale=1.0f,int mode=0){
     if(type!=Primitive::image_2D)throw invalid_argument("图元种类与参数列表不符");
-    ir.render_2D_image(pos,id,scale);
+    ir.render_2D_image(pos,id,scale,mode);
+}
+
+/// <summary>以屏幕坐标 pos 绘制图块内的子矩形（1:1 按像素，再乘 scale）。</summary>
+/// <param name="src_pos">子矩形偏移，相对图块视觉左上角，y 向下</param>
+/// <param name="src_dim">子矩形尺寸（像素）</param>
+/// <param name="scale">缩放系数</param>
+/// <param name="mode">pos 参考点：0=中心(默认) 1=左上 2=右上 3=左下 4=右下</param>
+void draw(Primitive type,ivec2 pos,size_t id,
+    ivec2 src_pos,ivec2 src_dim,float scale=1.0f,int mode=0){
+    if(type!=Primitive::image_2D)throw invalid_argument("图元种类与参数列表不符");
+    ir.render_2D_image(pos,id,src_pos,src_dim,scale,mode);
+}
+
+/// <summary>以屏幕坐标 pos 绘制图块内的子矩形并拉伸到 dst_dim（再乘 scale）。</summary>
+/// <param name="dst_dim">屏幕绘制尺寸（像素）</param>
+/// <param name="mode">pos 参考点：0=中心(默认) 1=左上 2=右上 3=左下 4=右下</param>
+void draw(Primitive type,ivec2 pos,size_t id,
+    ivec2 src_pos,ivec2 src_dim,ivec2 dst_dim,
+    float scale=1.0f,int mode=0){
+    if(type!=Primitive::image_2D)throw invalid_argument("图元种类与参数列表不符");
+    ir.render_2D_image(pos,id,src_pos,src_dim,dst_dim,scale,mode);
 }
 
 void Init(){
@@ -3016,6 +3083,14 @@ private:
         bool has_out() const override { return (bool)m_out; }
     };
 
+    /// <summary>小地图 UI 的持久状态：图像 id 与已注册的像素尺寸。</summary>
+    struct Minimap_State{
+        size_t image_id=0;       // 0 表示尚未在图像图集中注册
+        ivec2 image_dim={0,0};   // 已注册图像的像素尺寸，用于识别尺寸变化
+        uint64_t frame=0;        // 渲染帧计数：驱动标记点透明度 0.5~1~0.5 的三角波循环
+        float last_dx=0.0f,last_dy=-1.0f;  // 上一帧的屏幕朝向单位向量：俯仰到竖直时水平朝向退化，沿用它保持箭头不抖动
+    };
+
     unordered_map<Page,vector<unique_ptr<UI_struct>>> UI;
 
     template<class UIType=Lambda_UI<Empty>,class... Args>
@@ -3189,16 +3264,114 @@ public:
 
     Click_UI(){
 
+        add_ui<Lambda_UI<Minimap_State>>(Page::world,Minimap_State{},[&](Minimap_State& data){
+            if(!stage.settings.minimap)return;
+
+            const ivec2 src_dim=chunks.minimap_size();
+            // 首次注册：整张图层作为一张图上传；尺寸不变时仅在有更新时覆写（零重建）
+            if(data.image_id==0||data.image_dim!=src_dim){
+                auto snapshot=chunks.snapshot_minimap();
+                data.image_id=set_image(reinterpret_cast<uint8_t*>(snapshot.data()),src_dim,data.image_id);
+                data.image_dim=src_dim;
+                chunks.minimap_updated.store(false,memory_order_relaxed);
+            }
+            else if(chunks.minimap_updated.exchange(false)){
+                auto snapshot=chunks.snapshot_minimap();
+                set_image(reinterpret_cast<uint8_t*>(snapshot.data()),src_dim,data.image_id);
+            }
+
+            // 屏幕宽度取 window_width/4，高度由原图长宽比决定，整图等比缩放并以左上角为参考点绘制
+            const float scale=float(window_width/4)/float(src_dim.x);
+            draw(Primitive::image_2D,ivec2{-window_width/2+pad,window_height/2-pad},data.image_id,scale,1);
+
+            // ===== 玩家位置标记与导航终点连线 =====
+            // 世界坐标 -> 小地图屏幕坐标：列随 x 递增、行随 z 递增，而屏幕 y 向上为正，故 y 轴取负方向
+            const ivec2 x_range=chunks.minimap_x_range(),z_range=chunks.minimap_z_range();
+            const float left=float(-window_width/2+pad),top=float(window_height/2-pad);
+            const float max_px=float(src_dim.x-1),max_py=float(src_dim.y-1);
+            auto to_screen=[&](float wx,float wz)->ivec2{
+                // 钳制到图层范围内，避免玩家或终点越界时把标记画到小地图矩形之外
+                float px=float(linear_map(wx,double(x_range.x),double(x_range.y),0.0,double(max_px)));
+                float py=float(linear_map(wz,double(z_range.x),double(z_range.y),0.0,double(max_py)));
+                px=px<0.0f?0.0f:(px>max_px?max_px:px);
+                py=py<0.0f?0.0f:(py>max_py?max_py:py);
+                return ivec2{int(left+px*scale),int(top-py*scale)};
+            };
+
+            // 导航中：先用红线连接玩家与终点；必须画在圆点之前，否则会遮住玩家标记
+            if(stage.world.navigating){
+                bool has_goal=false;
+                ivec3 goal{};
+                {
+                    shared_lock<shared_mutex> read(stage.world.protect_route);//路线可能被“取消导航”线程清空
+                    if(!stage.world.route.empty()){ goal=stage.world.route.back(); has_goal=true; }
+                }
+                if(has_goal)
+                    draw(Primitive::lines_2D,
+                        {to_screen(player.position.x,player.position.z),to_screen(goal.x+0.5f,goal.z+0.5f)},
+                        vec4{1.0f,0.0f,0.0f,1.0f});
+            }
+
+            // 调试用：玩家标记圆半径的放大倍率。临时改大（如 4.0f）即可放大查看圆与箭头的几何关系
+            constexpr float minimap_mark_scale=1.0f;
+            const int mark_r=max<int>(pad/2.0f*minimap_mark_scale,1);  // 圆半径 r，同时决定箭头尺度
+
+            // 玩家标记：直径 2r 的实心蓝点（圆角半径取 r 即为圆），透明度 0.5~1~0.5，120 帧一个完整周期
+            const float t=float(data.frame%120)/120.0f;
+            const float mark_alpha=0.5f+0.5f*(t<0.5f?t*2.0f:2.0f-t*2.0f);
+            data.frame++;
+            draw(Primitive::rounded_rectangle_2D,to_screen(player.position.x,player.position.z),
+                ivec2{mark_r*2,mark_r*2},mark_r,vec4{0.0f,0.45f,1.0f,mark_alpha},vec4{0,0,0,0},0);
+
+            // 朝向箭头：底边为距圆心 0.9r 的一条弦，尖端长度随俯仰角在 2.5r(平视)~r(竖直) 之间线性插值
+            // 世界 z 正向在屏幕上是向下，所以屏幕方向的 y 分量取 -direction.z
+            float dir_x=player.direction.x,dir_y=-player.direction.z;
+            const float dir_len=sqrt(dir_x*dir_x+dir_y*dir_y);
+            if(dir_len>1e-4f){
+                // 归一化后写回自身：底边只应随偏航角旋转，偏移量由 0.9r 与半弦长决定，不能带入 cos(pitch)
+                dir_x/=dir_len;
+                dir_y/=dir_len;
+                data.last_dx=dir_x;
+                data.last_dy=dir_y;
+            }else{
+                dir_x=data.last_dx;dir_y=data.last_dy;   // 已是单位向量
+            }
+            const float tri_r=float(mark_r);                          // 与圆点半径严格一致，避免 pad 为奇数时弦端点偏离圆
+            const float pitch_y=player.direction.y>1.0f?1.0f:(player.direction.y<-1.0f?-1.0f:player.direction.y);// 防止浮点误差使 |y|>1 时 asin 返回 NaN
+            const float pitch_abs=fabs(asin(pitch_y));                 // 0=平视，π/2=竖直俯视或仰视
+            const float tip_len=float(linear_map(double(pitch_abs),0.0,1.5707963267948966,
+                double(tri_r*2.5f),double(tri_r)));                    // 尖端到圆心的距离
+            const float half_chord=tri_r*sqrt(0.19f);                  // 弦半长 = r*sqrt(1-0.9^2)
+            const ivec2 mark_center=to_screen(player.position.x,player.position.z);
+            // 底边两端点：中点沿朝向偏移 0.9r，再沿法向各偏移半弦长，使端点正好落在圆上
+            const float base_x=mark_center.x+dir_x*(tri_r*0.9f);
+            const float base_y=mark_center.y+dir_y*(tri_r*0.9f);
+            const ivec2 waist_l{int(base_x-dir_y*half_chord),int(base_y+dir_x*half_chord)};
+            const ivec2 waist_r{int(base_x+dir_y*half_chord),int(base_y-dir_x*half_chord)};
+            const ivec2 tip{int(mark_center.x+dir_x*tip_len),int(mark_center.y+dir_y*tip_len)};
+            // 三点折线只连出两条腰，不封闭底边：避免与半透明圆点叠加后显得浑浊
+            draw(Primitive::lines_2D,{waist_l,tip,waist_r},vec4{0.0f,0.45f,1.0f,1.0f});
+        });
+
         add_ui(Page::world,Empty{},[&](auto&){
-            //帧率显示
-            int first_y=window_height/2-pad*2-height/2;
+            // 小地图开启时，顶部 UI 整体下移「小地图屏幕高度 + pad」
+            const ivec2 mm=chunks.minimap_size();
+            const int minimap_shift=stage.settings.minimap
+                ?int(mm.y*(float(window_width/4)/float(mm.x)))+pad:0;
+
+            // 保留未下移的原值：屏幕中间的高亮信息不受小地图影响
+            const int center_first_y =window_height/2-pad*2-height/2;
+            const int center_second_y=window_height/2-pad*5-height*1.5;
+
+            //帧率显示（仅左侧需要下移以避开小地图）
+            int first_y =center_first_y -minimap_shift;
             string FPS_data="FPS："+i_s(FPS.get());
             int FPS_width=get_2Dtext_width(FPS_data,height);
             draw(Primitive::rounded_rectangle_2D,{-window_width/2+pad*2+FPS_width/2,first_y},{FPS_width+pad*2,height+pad*2},pad,{1,1,1,0.5},{0,0,0,1},2);
             draw(Primitive::text_2D,{-window_width/2+pad*2,first_y},FPS_data,height,vec4{0.0,0.0,0.0,1.0},1); //显示FPS
 
             //坐标显示
-            int second_y=window_height/2-pad*5-height*1.5;
+            int second_y=center_second_y-minimap_shift;
             string pos_data="坐标："+i_s(floor(player.x))+","+i_s(floor(player.y))+","+i_s(floor(player.z));
             int pos_width=get_2Dtext_width(pos_data,height);
             draw(Primitive::rounded_rectangle_2D,ivec2{-window_width/2+pad*2+pos_width/2,second_y},{pos_width+pad*2,height+pad*2},pad,{1,1,1,0.5},{0,0,0,1},2);
@@ -3221,8 +3394,8 @@ public:
                 }
                 if(!information.empty()){
                     int width=get_2Dtext_width(information,height);
-                    draw(Primitive::rounded_rectangle_2D,{0,stage.input.on?first_y:second_y},{width+pad*2,height+pad*2},pad,{1,1,1,0.5},stage.world.navigating?vec4{0.6,0.6,1,1}/*钴蓝色*/:vec4{0,0,0,1},2);
-                    draw(Primitive::text_2D,ivec2{0,stage.input.on?first_y:second_y},information,height);
+                    draw(Primitive::rounded_rectangle_2D,{0,stage.input.on?center_first_y:center_second_y},{width+pad*2,height+pad*2},pad,{1,1,1,0.5},stage.world.navigating?vec4{0.6,0.6,1,1}/*钴蓝色*/:vec4{0,0,0,1},2);
+                    draw(Primitive::text_2D,ivec2{0,stage.input.on?center_first_y:center_second_y},information,height);
                 }
             }
 
@@ -3925,6 +4098,11 @@ public:
 
         // 天空颜色跟随时间：关闭后固定为晴天浅蓝色，避免夜间过暗看不清建筑细节
         add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"天空颜色跟随时间","",stage.settings.sky_follow_time,[](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*5.5;},
+            [](){},{false,true}});
+
+        // 小地图开关：y 值沿用最下面一项再下移一个设置行高
+        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"显示小地图","",stage.settings.minimap,
+            [](){return window_height/2-pad*5-height*2+stage.settings.roll_y-basic_setting_UI<>::total_height()*6.5;},
             [](){},{false,true}});
     }
 }click_UI;

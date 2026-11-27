@@ -1,24 +1,25 @@
 {
     "data_version": "",
     "direction": [
-        -0.6813520789146423,
-        -0.5445084571838379,
-        -0.4891522228717804
+        0.688943088054657,
+        -0.3576994240283966,
+        0.630403459072113
     ],
     "effects": {
         "speed": 15
     },
     "first_run": 1,
-    "mode": 2,
+    "mode": 0,
     "position": [
-        287.1555480957031,
+        273.97021484375,
         -53.0,
-        260.6322937011719
+        219.4602813720703
     ],
     "settings": {
         "Chinese_numerical_mapping": true,
         "allow_diagonal_movement": true,
         "huge_open_air_weight": 2,
+        "minimap": true,
         "navigation_mode": 0,
         "render_distance_mode": 2,
         "sky_follow_time": true,

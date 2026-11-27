@@ -367,8 +367,8 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
         window_width=LOWORD(lParam);
         window_height=HIWORD(lParam);
         aspect=float(window_width)/window_height;
-        Draw();
-        eglSwapBuffers(display,surface);
+        /*Draw();
+        eglSwapBuffers(display,surface);*/
         return 0;
     case WM_ERASEBKGND:
         return TRUE;  // 不擦除背景，由 OpenGL 完全覆盖

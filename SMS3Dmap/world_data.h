@@ -778,6 +778,8 @@ struct Stage{
         bool allow_diagonal_movement=true;//允许导航寻路走对角线
         bool sneak_to_floor=false;//潜行时回到地面
         bool sky_follow_time=true;//天空颜色是否跟随当前时间：关闭后天空固定为晴天极浅天蓝色
+        /// 小地图：开启后在屏幕左上角绘制世界顶面颜色小地图
+        bool minimap=true;
         size_t navigation_mode=0;
         size_t huge_open_air_weight=2;//极大避雨权重
         size_t render_distance_mode=2;//渲染距离模式，0为曼哈顿距离，1为切比雪夫距离，2为欧几里得距离
@@ -849,6 +851,8 @@ public:
     bool& sneak_to_floor=stage.settings.sneak_to_floor;
     /// 天空颜色跟随时间：开启后天空明暗随太阳高度角变化，关闭则始终使用晴天极浅天蓝色
     bool& sky_follow_time=stage.settings.sky_follow_time;
+    /// 小地图开关：引用绑定 stage.settings.minimap，读写等价于操作设置页开关
+    bool& minimap=stage.settings.minimap;
     /// 导航模式：路线规划算法分支的选择项下标
     size_t& navigation_mode=stage.settings.navigation_mode;
     /// 极大避雨权重：避雨路径计算中“极大开阔空间”的权重，有效范围从 1 开始
@@ -893,6 +897,7 @@ public:
             {"navigation_mode",navigation_mode},
             {"huge_open_air_weight",huge_open_air_weight},
             {"render_distance_mode",render_distance_mode},
+            {"minimap",minimap},
             {"view_distance",view_distance}
             });
 
@@ -945,6 +950,7 @@ public:
             read_bool("allow_diagonal_movement",allow_diagonal_movement);
             read_bool("sneak_to_floor",sneak_to_floor);
             read_bool("sky_follow_time",sky_follow_time);
+            read_bool("minimap",minimap);
 
             // 下标/权重类字段来自存档文件，属于外部输入，必须钳制到界面提供的合法区间，
             // 否则选项下标或 switch 分支可能越界
@@ -1503,6 +1509,27 @@ private:
     upgraded_list<ivec2 >chunk_order;
     unordered_map<ivec2,array<array<optional<uint8_t>,16>,16>>open_air;//储存不露天的最高y值
 
+    // ================ 小地图（顶面平均颜色） ================
+    // 世界坐标范围：x ∈ [minimap_min_x, minimap_max_x]、z ∈ [minimap_min_z, minimap_max_z]
+    // 行优先：索引 = (z - minimap_min_z) * minimap_w + (x - minimap_min_x)，z 作行
+    // 懒加载：未进入过 cache_chunk 的区块保持 {0,0,0,0}
+    // 卸载区块不清空；已整块采样过的区块记录在 minimap_computed 中，不重复采样
+    static constexpr int minimap_min_x=4;
+    static constexpr int minimap_max_x=597;
+    static constexpr int minimap_min_z=-121;
+    static constexpr int minimap_max_z=268;
+    static constexpr int minimap_w=minimap_max_x-minimap_min_x+1;   // 594
+    static constexpr int minimap_h=minimap_max_z-minimap_min_z+1;   // 390
+    mutable/*以让锁能在const函数中使用*/ shared_mutex protect_minimap;                                   // 保护 minimap 与 minimap_computed
+    vector<Vec<uint8_t,4>> minimap=vector<Vec<uint8_t,4>>(minimap_w* minimap_h);
+    unordered_set<ivec2> minimap_computed;                          // 已整块采样过的区块
+
+    /// @brief 世界坐标 (x,z) -> 小地图线性索引（行优先，z 作行）
+    size_t map_index(int x,int z) const {
+        return size_t(z-minimap_min_z)*minimap_w+(x-minimap_min_x);
+    }
+    // =======================================================
+
     string to_str(ivec2& a) {
         return i_s(a.x)+"_"+i_s(a.z);
     }
@@ -1684,6 +1711,33 @@ private:
         }
         chunk_order.push_back(name);
         if(!open_air.contains(name))recal_open_air(name);
+
+        // ---- 整块小地图采样（懒加载：仅首次处理该区块时执行）----
+        // 只有实际写出了像素才置 minimap_updated；区块完全在图层范围外时
+        // 仍插入 minimap_computed（表示"已处理"），但不标记更新。
+        if(!minimap_computed.contains(name)) {
+            lock_guard<shared_mutex>write_to_minimap(protect_minimap);
+            int x0=max(name.x*16,minimap_min_x);
+            int x1=min(name.x*16+15,minimap_max_x);
+            int z0=max(name.y*16,minimap_min_z);
+            int z1=min(name.y*16+15,minimap_max_z);
+            if(x0<=x1&&z0<=z1) {
+                for(int wx=x0; wx<=x1; ++wx) {
+                    for(int wz=z0; wz<=z1; ++wz) {
+                        int lx=wx&15,lz=wz&15;
+                        auto& op=open_air[name][lx][lz];
+                        Vec<uint8_t,4> color={0,0,0,0};
+                        if(op.has_value())
+                            color=block_top_average_color[int(chunk[name][lx][*op][lz].type)];
+                        minimap[map_index(wx,wz)]=color;
+                    }
+                }
+                minimap_updated.store(true,memory_order_relaxed);
+            }
+            minimap_computed.insert(name);
+        }
+        // -----------------------------------------------------------------
+
         if(chunk.size()>=max_chunk_size) {//chunk超限时删去最旧元素
             ivec2 save_name=chunk_order.front();
             if(changed.contains(save_name)||!chunks.contains(save_name))save_chunk_to_chunks(save_name,chunk[save_name]);
@@ -1694,6 +1748,19 @@ private:
         cache_chunk({floor(x/16.0),floor(z/16.0)});
     }
 public:
+    /// @brief 小地图是否有更新：只有当整块采样或 write 单列刷新实际写出了像素时才置 true。
+    ///        UI 侧可通过 exchange(false) 一次性消费；数据可见性由 protect_minimap 保证。
+    atomic<bool> minimap_updated{false};
+
+    /// @brief 小地图图层像素尺寸，供 UI 侧计算屏幕缩放系数与长宽比
+    static ivec2 minimap_size(){ return {minimap_w,minimap_h}; }
+    /// @brief 小地图覆盖的世界 x 范围（首、末方块坐标），用于把世界坐标线性映射到地图像素
+    /// @return {x 最小值, x 最大值}，均为方块坐标
+    static ivec2 minimap_x_range(){ return {minimap_min_x,minimap_max_x}; }
+    /// @brief 小地图覆盖的世界 z 范围（首、末方块坐标），用于把世界坐标线性映射到地图像素
+    /// @return {z 最小值, z 最大值}，均为方块坐标
+    static ivec2 minimap_z_range(){ return {minimap_min_z,minimap_max_z}; }
+
     void auto_save_chunk_to_disk() {
         try{
             region_init.acquire();
@@ -1894,6 +1961,39 @@ public:
                 }
         return weight;//weight最高为basic_weight*12
     }
+
+    // ================= 小地图读取接口 =================
+    /// @brief 单像素查询；越界返回 {0,0,0,0}。
+    Vec<uint8_t,4> get_minimap_color(int x,int z) const {
+        if(x<minimap_min_x||x>minimap_max_x||z<minimap_min_z||z>minimap_max_z)
+            return Vec<uint8_t,4>{0,0,0,0};
+        shared_lock<shared_mutex>read(protect_minimap);
+        return minimap[map_index(x,z)];
+    }
+    /// @brief 区域拷贝；返回值尺寸固定为 w*h（行优先，out[(dz)*w+dx] 对应世界坐标 (x0+dx, z0+dz)）。
+    ///        请求区域中落在图层范围外的像素填 {0,0,0,0}。
+    vector<Vec<uint8_t,4>> copy_minimap_region(int x0,int z0,int w,int h) const {
+        vector<Vec<uint8_t,4>>out(size_t(max(w,0))*size_t(max(h,0)),Vec<uint8_t,4>{0,0,0,0});
+        if(w<=0||h<=0)return out;
+        shared_lock<shared_mutex>read(protect_minimap);
+        for(int dz=0; dz<h; ++dz) {
+            int wz=z0+dz;
+            if(wz<minimap_min_z||wz>minimap_max_z)continue;
+            for(int dx=0; dx<w; ++dx) {
+                int wx=x0+dx;
+                if(wx<minimap_min_x||wx>minimap_max_x)continue;
+                out[size_t(dz)*w+dx]=minimap[map_index(wx,wz)];
+            }
+        }
+        return out;
+    }
+    /// @brief 整体快照拷贝，供 UI 每帧整体重绘时避免多次加锁。
+    vector<Vec<uint8_t,4>> snapshot_minimap() const {
+        shared_lock<shared_mutex>read(protect_minimap);
+        return minimap;
+    }
+    // =================================================
+
     void write(int x,int y,int z,Block block,bool cal);//用于程序内部写入方块
 }; inline chunks_struct chunks;
 
@@ -2668,14 +2768,25 @@ inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
         changed.insert(name);
 #ifndef NO_RENDER//更新方块露天数据
         auto& op=open_air[name][x&15][z&15];
-        if(block.type==BlockType::air){
-            int lowest=y-1+Ydelta;
-            while(lowest>=0&&chunk[name][x&15][lowest][z&15].type==BlockType::air)
-                lowest--;
-            if(lowest<0)op=nullopt;
-            else op=lowest;
+        if(!op.has_value()||op.value()<=y+Ydelta){
+            if(block.type==BlockType::air){
+                int lowest=y-1+Ydelta;
+                while(lowest>=0&&chunk[name][x&15][lowest][z&15].type==BlockType::air)
+                    lowest--;
+                if(lowest<0)op=nullopt;
+                else op=lowest;
+            }
+            else op=max<uint8_t>(op.value_or(0),y+Ydelta);
         }
-        else op=max<uint8_t>(op.value_or(0),y+Ydelta);
+
+        if(contains(x,minimap_min_x,minimap_max_x)&&contains(z,minimap_min_z,minimap_max_z)){//单列小地图刷新
+            lock_guard<shared_mutex>write_to_minimap(protect_minimap);
+            Vec<uint8_t,4> color={0,0,0,0};
+            if(op.has_value())
+                color=block_top_average_color[int(chunk[name][x&15][*op][z&15].type)];
+            minimap[map_index(x,z)]=color;
+            minimap_updated.store(true,memory_order_relaxed);
+        }
 #endif
         lock_guard<shared_mutex>write_to_chunks(protect_chunks);
         if(chunks.contains(name)){
