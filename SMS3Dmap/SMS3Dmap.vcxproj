@@ -156,6 +156,7 @@
     <ClInclude Include="..\include\bimap.hpp" />
     <ClInclude Include="..\include\solar_track.hpp" />
     <ClInclude Include="AndroidJNIHelper.h" />
+    <ClInclude Include="concurrency.h" />
     <ClInclude Include="IME_inputer.h" />
     <ClInclude Include="lz4.h" />
     <ClInclude Include="MVP.h" />

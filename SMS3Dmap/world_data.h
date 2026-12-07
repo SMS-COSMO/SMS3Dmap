@@ -12,22 +12,27 @@
 #include<cmath>
 #include<filesystem>
 #include<fstream>
-#include<mutex>
-#include<shared_mutex>
+#include<sstream>
+#include"concurrency.h"//平台并发能力抽象：单线程平台定义 SMS_NO_THREADS 即可切换
 #include<optional>
 #include<stdexcept>
 #include<string>
 #include<system_error>
-#include<thread>
 #include<unordered_map>
 #include<unordered_set>
+#if defined(__OHOS__)
+// OHOS 的 libc++（clang 15）未提供 <source_location>；错误位置改由调用方消息描述。
+#else
 #include<source_location>
+#endif
 #include <stdexcept>
 #include <cstring>
 #include <numeric>
 #include "ft2build.h"
 #include FT_FREETYPE_H
+#if !defined(__EMSCRIPTEN__)
 #include<iconv.h>
+#endif
 #include<iostream>
 #include<semaphore>
 #include<atomic>
@@ -55,6 +60,40 @@ counting_semaphore<3> region_init(0);
 struct android_app* g_app=nullptr;
 JavaVM* g_javaVM=nullptr;
 jobject g_activity=nullptr;
+#define default_font UTF_8
+#define WHEEL_DELTA 120
+
+#elif defined(__OHOS__)
+#include <unistd.h>
+#include <cstdarg>
+#include <cstdio>
+#include <ctime>
+#include "ohos/ohos_log.h"
+#include "ohos/clipboard.h"
+// 与 Android 侧 LOGI/LOGE 的使用方式保持一致：printf 风格 -> vsnprintf -> hilog。
+inline void ohos_log_printf(int level,const char* fmt,...) {
+    char buffer[1024]={0};
+    va_list args;
+    va_start(args,fmt);
+    vsnprintf(buffer,sizeof(buffer),fmt,args);
+    va_end(args);
+    if(level==0)SMS3D_LOGI("%{public}s",buffer);
+    else SMS3D_LOGE("%{public}s",buffer);
+}
+#define LOGI(...) ohos_log_printf(0,__VA_ARGS__)
+#define LOGE(...) ohos_log_printf(1,__VA_ARGS__)
+#define printf LOGI
+bool region_inited=false;
+counting_semaphore<3> region_init(0);
+#define default_font UTF_8
+#define WHEEL_DELTA 120
+#elif defined(__EMSCRIPTEN__)
+// 微信小游戏（Emscripten/WASM）：没有窗口系统与 EGL，画布与上下文由 JS 侧创建
+#include <emscripten.h>
+#define LOGI(...) printf(__VA_ARGS__)
+#define LOGE(...) printf(__VA_ARGS__)
+bool region_inited=false;
+counting_semaphore<3> region_init(0);
 #define default_font UTF_8
 #define WHEEL_DELTA 120
 #endif
@@ -281,7 +320,7 @@ inline float speed=6.0;
 inline float sight_height=1.62;//视点高度
 inline float player_height=1.8;//玩家高度
 inline vec3 world_spawn={289,-53,268};//世界出生点
-inline const string GameVersion="0.3.7.0";
+inline const string GameVersion="0.3.8.0";
 inline array<Vec<uint8_t,4>,size_t(BlockType::COUNT)>block_top_average_color;//方块顶面平均颜色（用于小地图）
 /// <summary>
 /// 已成功从 assets 同步到本地存储的数据版本。
@@ -301,7 +340,18 @@ void renderFrame(bool interact){}
 
 inline void Log(const string& message){
     ofstream fout(ePath("log.txt"),ios::app);
+#if defined(__OHOS__)
+    // OHOS 的 libc++ 未提供 std::format，改用 C 时间格式化，避免为一行日志引入依赖。
+    const chrono::system_clock::time_point now=chrono::system_clock::now();
+    const time_t seconds=chrono::system_clock::to_time_t(now);
+    tm local_time{};
+    localtime_r(&seconds,&local_time);
+    char time_buffer[32]={0};
+    strftime(time_buffer,sizeof(time_buffer),"%Y-%m-%d %H:%M:%S",&local_time);
+    fout<<time_buffer<<' ';
+#else
     fout<<format("{:%Y-%m-%d %H:%M:%S} ",chrono::system_clock::now());//添加时间
+#endif
     fout<<message<<endl;
 }
 class FPS_struct {
@@ -364,9 +414,82 @@ inline string to_str(Encoding encoding){
 	default: throw out_of_range("不存在的编码方案");
     }
 }
+#if defined(__EMSCRIPTEN__)
+// ============================================================================
+// 微信小游戏没有 iconv 系统库。本平台默认编码是 UTF-8，
+// 业务上只需要 "UTF-8" <-> "UTF-32LE" 的无状态转换，这里直接实现，
+// 从而完全去掉对 iconv 的依赖（UTF-16 仅 Windows 输入法使用，wasm 不会走到）。
+// ============================================================================
+inline uint32_t web_utf8_decode_one(const string& s,size_t& i){
+    const unsigned char c=static_cast<unsigned char>(s[i]);
+    if(c<0x80){ ++i; return c; }
+    int extra=0; uint32_t cp=0;
+    if((c&0xE0)==0xC0){ extra=1; cp=c&0x1Fu; }
+    else if((c&0xF0)==0xE0){ extra=2; cp=c&0x0Fu; }
+    else if((c&0xF8)==0xF0){ extra=3; cp=c&0x07u; }
+    else throw runtime_error("UTF-8 非法字节序列");
+    if(i+size_t(extra)>=s.size())throw runtime_error("UTF-8 输入不完整");
+    for(int k=1;k<=extra;++k){
+        const unsigned char cc=static_cast<unsigned char>(s[i+k]);
+        if((cc&0xC0)!=0x80)throw runtime_error("UTF-8 非法字节序列");
+        cp=(cp<<6)|(cc&0x3Fu);
+    }
+    i+=size_t(extra)+1;
+    return cp;
+}
+inline void web_utf8_encode_one(uint32_t cp,string& out){
+    if(cp<0x80)out.push_back(static_cast<char>(cp));
+    else if(cp<0x800){
+        out.push_back(static_cast<char>(0xC0|(cp>>6)));
+        out.push_back(static_cast<char>(0x80|(cp&0x3F)));
+    }else if(cp<0x10000){
+        out.push_back(static_cast<char>(0xE0|(cp>>12)));
+        out.push_back(static_cast<char>(0x80|((cp>>6)&0x3F)));
+        out.push_back(static_cast<char>(0x80|(cp&0x3F)));
+    }else{
+        out.push_back(static_cast<char>(0xF0|(cp>>18)));
+        out.push_back(static_cast<char>(0x80|((cp>>12)&0x3F)));
+        out.push_back(static_cast<char>(0x80|((cp>>6)&0x3F)));
+        out.push_back(static_cast<char>(0x80|(cp&0x3F)));
+    }
+}
+inline string web_convert_encoding(const string& input,const char* from_enc,const char* to_enc){
+    const string from=from_enc,to=to_enc;
+    const bool from32=from=="UTF-32LE"||from=="UTF-32";
+    const bool to32=to=="UTF-32LE"||to=="UTF-32";
+    if(from32){
+        string out; out.reserve(input.size());
+        for(size_t i=0;i+3<input.size();i+=4){
+            const uint32_t cp=uint32_t(uint8_t(input[i]))
+                |(uint32_t(uint8_t(input[i+1]))<<8)
+                |(uint32_t(uint8_t(input[i+2]))<<16)
+                |(uint32_t(uint8_t(input[i+3]))<<24);
+            web_utf8_encode_one(cp,out);
+        }
+        return out;
+    }
+    if(to32){
+        string out; out.reserve(input.size()*2);
+        size_t i=0;
+        while(i<input.size()){
+            const uint32_t cp=web_utf8_decode_one(input,i);
+            out.push_back(static_cast<char>(cp&0xFF));
+            out.push_back(static_cast<char>((cp>>8)&0xFF));
+            out.push_back(static_cast<char>((cp>>16)&0xFF));
+            out.push_back(static_cast<char>((cp>>24)&0xFF));
+        }
+        return out;
+    }
+    throw runtime_error(string("web: 不支持的编码转换 ")+from+" -> "+to);
+}
+#endif
+
 inline string convert_encoding(const string& input,const char* from_enc,const char* to_enc) {
     if(input.empty()) return {};
     if(string(from_enc)==string(to_enc))return input;
+#if defined(__EMSCRIPTEN__)
+    return web_convert_encoding(input,from_enc,to_enc);
+#else
     iconv_t cd=iconv_open(to_enc,from_enc);
     if(cd==(iconv_t)-1) {
         throw runtime_error("iconv_open failed: "+string(from_enc)+" -> "+string(to_enc));
@@ -391,7 +514,7 @@ inline string convert_encoding(const string& input,const char* from_enc,const ch
 #ifndef ICONV_CONST
 #   ifdef _WIN32
 #       define ICONV_CONST const
-#   elif defined(__ANDROID__)
+#   elif defined(__ANDROID__) || defined(__OHOS__)
 #       define ICONV_CONST
 #   endif
 #endif
@@ -445,6 +568,7 @@ inline string convert_encoding(const string& input,const char* from_enc,const ch
     // 提取最终转换结果
     size_t final_size=out_ptr-out_buf.data();
     return string(out_buf.data(),final_size);
+#endif
 }
 
 template<typename T>
@@ -743,23 +867,23 @@ struct Stage{
     Message_Box error;
     atomic<int>keyboardHeight{0};
     struct Input_manager{
-        shared_mutex protect;
+        sms::shared_mutex protect;
         string* content=nullptr;
         string read(){
             if(content==nullptr)return "";
-            shared_lock<shared_mutex>lock(protect);
+            shared_lock<sms::shared_mutex>lock(protect);
             return *content;
         }
         void write(const string& text){
             if(content==nullptr)return;
-            lock_guard<shared_mutex>lock(protect);
+            lock_guard<sms::shared_mutex>lock(protect);
             *content=text;
         }
         atomic<bool>on{false};
         atomic<size_t> cursor{0};
     }input;
     struct World{
-        shared_mutex protect_route;
+        sms::shared_mutex protect_route;
         bool navigating=0;
         vector<ivec3>route;
         size_t route_index=0;//当前应该前往的路线节点下标（之前的是已走过的），用于让路线显示保持稳定
@@ -865,7 +989,7 @@ public:
     int& view_distance=::view_distance;
 
     void save() const {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__OHOS__)
         if(g_epath.empty()) return;
 #endif
         json j;
@@ -1241,10 +1365,18 @@ Java_com_example_sms3dmap_MainActivity_updateKeyboardHeight(JNIEnv* env,jobject 
     stage.keyboardHeight=height;
 }
 #endif
+#if defined(__OHOS__)
+void Error(string message){
+    message="HarmonyOS 运行错误："+message;
+#else
 void Error(string message,const source_location& location=source_location::current()){
     message="文件\""+string(location.file_name())+"\"在第"+to_string(location.line())+"行发生错误："+message;
+#endif
     stage.error.set(message,"错误",{Config::confirm,Config::error});
     cout<<"debug_sign "<<message<<endl;
+#if defined(__OHOS__)
+    SMS3D_LOGE("%{public}s",message.c_str());
+#endif
     Log(message);
 }
 string i_s(int value) {//将int转换为string
@@ -1273,8 +1405,8 @@ string f_s(float value,int precision=-1) {
 }
 optional<float>s_f(string value){
     float result;
-#ifdef __ANDROID__
-    // 在 Android 上，使用 C 标准库函数作为替代
+#if defined(__ANDROID__) || defined(__OHOS__)
+    // 在移动端上，使用 C 标准库函数作为替代（libc++ 的浮点 from_chars 支持不一致）
     char* endPtr;
     result=std::strtof(value.data(),&endPtr);
     if(endPtr==value.data()||*endPtr!='\0')return nullopt; // 转换失败
@@ -1330,6 +1462,9 @@ bool copyTextToClipboard(const string& text,Encoding encoding=default_font) {
 #elif defined(__ANDROID__)
     string Text=convert_encoding(text,encoding,UTF_8);
     return callAndroid<void>("copyTextToClipboard",Text);
+#elif defined(__OHOS__)
+    // 鸿蒙原生剪贴板：OH_Pasteboard + UDMF 纯文本
+    return sms3d::ClipboardSetText(convert_encoding(text,encoding,UTF_8));
 #endif
 }
 #ifdef _WIN32
@@ -1452,6 +1587,9 @@ vector<fs::path> load_from_local() {//从本地打开文件
     return results;
 #elif defined(__ANDROID__)
 
+#elif defined(__OHOS__)
+    // 文件选择器属于下一阶段的系统能力对接（@ohos.file.picker），本阶段先返回空。
+    return {};
 #endif
 }
 
@@ -1480,6 +1618,9 @@ string getTextFromClipboard() {
     return convert_encoding(result,UTF_16,UTF_8);
 #elif defined(__ANDROID__)
     return callAndroid<string>("getTextFromClipboard");
+#elif defined(__OHOS__)
+    // 鸿蒙原生剪贴板：OH_Pasteboard + UDMF 纯文本
+    return sms3d::ClipboardGetText();
 #endif
 }
 
@@ -1496,7 +1637,7 @@ class faces_struct;
 extern faces_struct ChunksFaces;
 class chunks_struct {
 private:
-    shared_mutex protect_chunks,protect_chunk,protect_disk;
+    sms::shared_mutex protect_chunks,protect_chunk,protect_disk;
 
     //以下为受protect_chunks保护的变量
     unordered_map<ivec2,vector<char>>chunks;//压缩后的区块们
@@ -1520,7 +1661,7 @@ private:
     static constexpr int minimap_max_z=268;
     static constexpr int minimap_w=minimap_max_x-minimap_min_x+1;   // 594
     static constexpr int minimap_h=minimap_max_z-minimap_min_z+1;   // 390
-    mutable/*以让锁能在const函数中使用*/ shared_mutex protect_minimap;                                   // 保护 minimap 与 minimap_computed
+    mutable/*以让锁能在const函数中使用*/ sms::shared_mutex protect_minimap;                                   // 保护 minimap 与 minimap_computed
     vector<Vec<uint8_t,4>> minimap=vector<Vec<uint8_t,4>>(minimap_w* minimap_h);
     unordered_set<ivec2> minimap_computed;                          // 已整块采样过的区块
 
@@ -1609,7 +1750,7 @@ private:
         fs::remove(make_path(filename));
         fs::rename(make_path(filename+"(保存完成)"),make_path(filename));
     }
-    void recal_open_air(ivec2 name){//其他成员函数在调用此函数时，必须先 lock_guard<shared_mutex>write(protect_chunk);，且保证chunk中有该区块
+    void recal_open_air(ivec2 name){//其他成员函数在调用此函数时，必须先 lock_guard<sms::shared_mutex>write(protect_chunk);，且保证chunk中有该区块
         const Chunk& ck=chunk[name];
         auto& open=open_air[name];
         for(size_t x=0;x<16;x++)
@@ -1620,19 +1761,19 @@ private:
                 else op=y;
             }
     }
-    void cache_chunk(ivec2 name) { //其他成员函数在调用此函数时，必须先 lock_guard<shared_mutex>write(protect_chunk);
+    void cache_chunk(ivec2 name) { //其他成员函数在调用此函数时，必须先 lock_guard<sms::shared_mutex>write(protect_chunk);
         static bool first_cathe=1;
         if(chunk.contains(name)&&!first_cathe)return;
         first_cathe=0;
         auto save_chunk_to_chunks=[&](ivec2 name,Chunk& chunk){
-            lock_guard<shared_mutex>write_to_chunks(protect_chunks);
+            lock_guard<sms::shared_mutex>write_to_chunks(protect_chunks);
             chunks[name]=move(compress_chunk(chunk));
             unsaved.insert(name);
             chunks_order.push_back(name);//更新使用活跃顺序
             if(chunks.size()>=max_chunks_size) {//反向LRU淘汰
                 ivec2 save_name=chunks_order.front();
                 if(unsaved.contains(save_name)) {
-                    lock_guard<shared_mutex>write_to_disk(protect_disk);
+                    lock_guard<sms::shared_mutex>write_to_disk(protect_disk);
                     save_chunk(save_name,move(decompress_chunk(chunks[save_name])));//将最久未使用的区块保存到硬盘
                     unsaved.erase(save_name);
                 }
@@ -1641,12 +1782,12 @@ private:
             }
         };
         if(chunks.contains(name)) {
-            shared_lock<shared_mutex>read(protect_chunks);
+            shared_lock<sms::shared_mutex>read(protect_chunks);
             chunk[name]=move(decompress_chunk(chunks[name]));//解压区块并访问数据
         }
         else {//如果chunks没有该区块，则从硬盘读取区块文件
             {
-                lock_guard<shared_mutex>write(protect_disk);
+                lock_guard<sms::shared_mutex>write(protect_disk);
                 if(fs::exists(make_path(to_str(name)+"(保存完成)"))) {
                     fs::remove(make_path(to_str(name)));
                     fs::rename(make_path(to_str(name)+"(保存完成)"),make_path(to_str(name)));
@@ -1654,7 +1795,7 @@ private:
             }
             chunk[name]={};//如果硬盘无该区块的文件，则chunk为空区块
             if(fs::exists(make_path(to_str(name)))) {
-                shared_lock<shared_mutex>read(protect_disk);
+                shared_lock<sms::shared_mutex>read(protect_disk);
                 ifstream fin(make_path(to_str(name)),ios::binary);
                 if(!fin)throw runtime_error("错误：无法打开区块文件");
                 else {//读取文件到chunk
@@ -1716,7 +1857,7 @@ private:
         // 只有实际写出了像素才置 minimap_updated；区块完全在图层范围外时
         // 仍插入 minimap_computed（表示"已处理"），但不标记更新。
         if(!minimap_computed.contains(name)) {
-            lock_guard<shared_mutex>write_to_minimap(protect_minimap);
+            lock_guard<sms::shared_mutex>write_to_minimap(protect_minimap);
             int x0=max(name.x*16,minimap_min_x);
             int x1=min(name.x*16+15,minimap_max_x);
             int z0=max(name.y*16,minimap_min_z);
@@ -1761,26 +1902,58 @@ public:
     /// @return {z 最小值, z 最大值}，均为方块坐标
     static ivec2 minimap_z_range(){ return {minimap_min_z,minimap_max_z}; }
 
+    /// <summary>
+    /// 保存一个"已被修改"的区块到磁盘。
+    /// 多线程版本的后台循环与单线程版本的按帧推进共用此函数。
+    /// </summary>
+    /// <returns>true 表示本次确实保存了一个区块；false 表示当前没有待写数据</returns>
+    bool save_one_changed_chunk() {
+        {
+            shared_lock<sms::shared_mutex>read(protect_chunk);
+            if(changed.empty())return false;
+        }
+        unique_lock<sms::shared_mutex>write_to_disk(protect_disk,defer_lock);
+        unique_lock<sms::shared_mutex>write_to_chunk(protect_chunk,defer_lock);
+        lock(write_to_disk,write_to_chunk);//同时上锁，避免死锁
+        if(changed.empty())return false;//避免*changed.begin()内存越界
+        ivec2 name=*changed.begin();
+        changed.erase(name);//该操作视为修改了chunk体系
+        Chunk ram=chunk[name];write_to_chunk.unlock();
+        save_chunk(name,ram);
+        return true;
+    }
+    /// <summary>
+    /// 把磁盘缓存中一份已解压的区块数据写回磁盘。
+    /// 多线程版本的后台循环与单线程版本的按帧推进共用此函数。
+    /// </summary>
+    /// <returns>true 表示本次确实保存了一个区块；false 表示当前没有待写数据</returns>
+    bool save_one_cached_chunk() {
+        {
+            shared_lock<sms::shared_mutex>read(protect_chunks);
+            if(unsaved.empty())return false;
+        }
+        unique_lock<sms::shared_mutex>write_to_disk(protect_disk,defer_lock);
+        unique_lock<sms::shared_mutex>write_to_chunks(protect_chunks,defer_lock);
+        lock(write_to_disk,write_to_chunks);//同时上锁，避免死锁
+        if(unsaved.empty())return false;//避免*unsaved.begin()内存越界
+        ivec2  name=*unsaved.begin();
+        unsaved.erase(name);
+        if(changed.contains(name)){//chunk有更新，chunks部分作废
+            chunks.erase(name); chunks_order.erase(name);
+        }
+        else{
+            vector<char>ram=chunks[name]; write_to_chunks.unlock();
+            save_chunk(name,move(decompress_chunk(ram)));
+        }
+        return true;
+    }
+#if SMS_MULTI_THREAD
     void auto_save_chunk_to_disk() {
         try{
             region_init.acquire();
             while(1) {
-                {
-                    shared_lock<shared_mutex>read(protect_chunk);
-                    if(changed.empty()) {
-                        read.unlock();
-                        this_thread::sleep_for(chrono::seconds(1));
-                        continue;
-                    }
-                }
-                unique_lock<shared_mutex>write_to_disk(protect_disk,defer_lock);
-                unique_lock<shared_mutex>write_to_chunk(protect_chunk,defer_lock);
-                lock(write_to_disk,write_to_chunk);//同时上锁，避免死锁
-                if(changed.empty())continue;//避免*changed.begin()内存越界
-                ivec2 name=*changed.begin();
-                changed.erase(name);//该操作视为修改了chunk体系
-                Chunk ram=chunk[name];write_to_chunk.unlock();
-                save_chunk(name,ram);
+                if(!save_one_changed_chunk())
+                    this_thread::sleep_for(chrono::seconds(1));
             }
         }
         catch(const exception& e){
@@ -1794,28 +1967,8 @@ public:
         try{
             region_init.acquire();
             while(1) {
-                {
-                    shared_lock<shared_mutex>read(protect_chunks);
-                    if(unsaved.empty()) {
-                        read.unlock();
-                        this_thread::sleep_for(chrono::seconds(1));
-                        continue;
-                    }
-                }
-                //LOGI("auto_save_chunks_to_disk");
-                unique_lock<shared_mutex>write_to_disk(protect_disk,defer_lock);
-                unique_lock<shared_mutex>write_to_chunks(protect_chunks,defer_lock);
-                lock(write_to_disk,write_to_chunks);//同时上锁，避免死锁
-                if(unsaved.empty())continue;//避免*unsaved.begin()内存越界
-                ivec2  name=*unsaved.begin();
-                unsaved.erase(name);
-                if(changed.contains(name)){//chunk有更新，chunks部分作废
-                    chunks.erase(name); chunks_order.erase(name);
-                }
-                else{
-                    vector<char>ram=chunks[name]; write_to_chunks.unlock();
-                    save_chunk(name,move(decompress_chunk(ram)));
-                }
+                if(!save_one_cached_chunk())
+                    this_thread::sleep_for(chrono::seconds(1));
             }
         }
         catch(const exception& e){
@@ -1825,16 +1978,35 @@ public:
             Error("auto_save_chunks_to_disk中发生未知错误");
         }
     }
+#endif
+    /// <summary>
+    /// 单线程版本：由主线程每帧调用，每满一秒落盘一个区块。
+    /// 与多线程版本共用 save_one_*，落盘顺序一致，只是把节奏交给主循环。
+    /// </summary>
+    void frame_tick() {
+#if !SMS_MULTI_THREAD
+        static steady_clock::time_point last=steady_clock::now();
+        const auto now=steady_clock::now();
+        if(now-last<chrono::seconds(1))return;
+        last=now;
+        try{
+            if(!save_one_changed_chunk())save_one_cached_chunk();
+        }
+        catch(const exception& e){
+            Error("自动存档中发生错误："+string(e.what()));
+        }
+#endif
+    }
     chunks_struct() {
-#ifndef NO_RENDER
+#if !defined(NO_RENDER) && SMS_MULTI_THREAD
         thread(&chunks_struct::auto_save_chunk_to_disk,this).detach();
         thread(&chunks_struct::auto_save_chunks_to_disk,this).detach();
 #endif
     }
     void save() {//保存所有区块到硬盘
-        unique_lock<shared_mutex>write_disk(protect_disk,defer_lock);
-        unique_lock<shared_mutex>write_chunk(protect_chunk,defer_lock);
-        unique_lock<shared_mutex>write_chunks(protect_chunks,defer_lock);
+        unique_lock<sms::shared_mutex>write_disk(protect_disk,defer_lock);
+        unique_lock<sms::shared_mutex>write_chunk(protect_chunk,defer_lock);
+        unique_lock<sms::shared_mutex>write_chunks(protect_chunks,defer_lock);
         lock(write_disk,write_chunk,write_chunks);
         while(!unsaved.empty()) {
             ivec2 name=*unsaved.begin();
@@ -1854,10 +2026,10 @@ public:
         //LOGI("debug_sign operator() call");
         if(y<-Ydelta||y>max_Y)return {BlockType::air,0};
         ivec2 name={floor(x/16.0),floor(z/16.0)};
-        shared_lock<shared_mutex>read(protect_chunk);//保护判断chunk.contains(name)
+        shared_lock<sms::shared_mutex>read(protect_chunk);//保护判断chunk.contains(name)
         if(!chunk.contains(name)) {
             read.unlock();
-            lock_guard<shared_mutex>write(protect_chunk);
+            lock_guard<sms::shared_mutex>write(protect_chunk);
             cache_chunk(x,z);
             return chunk[name][x&15][y+Ydelta][z&15];
         }
@@ -1870,10 +2042,10 @@ public:
         return this->operator()(int(floor(pos.x)),int(floor(pos.y)),int(floor(pos.z)));
     }
     Chunk operator[](ivec2 name) { //只用于读取，建议使用move()语义
-        shared_lock<shared_mutex>read(protect_chunk);//保护判断chunk.contains(name)
+        shared_lock<sms::shared_mutex>read(protect_chunk);//保护判断chunk.contains(name)
         if(!chunk.contains(name)) {
             read.unlock();
-            lock_guard<shared_mutex>write(protect_chunk);
+            lock_guard<sms::shared_mutex>write(protect_chunk);
             cache_chunk(name);
             return chunk[name];
         }
@@ -1882,10 +2054,10 @@ public:
     bool is_open_air(int x,int y,int z){//返回该方块及以上是否全为空（露天）
         ivec2 name={floor(x/16.0),floor(z/16.0)};
         optional<uint8_t>* op=nullptr;
-        shared_lock<shared_mutex>read(protect_chunk);//保护判断open_air.contains(name)
+        shared_lock<sms::shared_mutex>read(protect_chunk);//保护判断open_air.contains(name)
         if(!open_air.contains(name)) {
             read.unlock();
-            lock_guard<shared_mutex>write(protect_chunk);
+            lock_guard<sms::shared_mutex>write(protect_chunk);
             cache_chunk(name);
             op=&open_air[name][x&15][z&15];
         }
@@ -1938,10 +2110,10 @@ public:
                     if(dx!=0||dz!=0)
                         order[ivec2((pos.x+dx)/16.0,(pos.z+dz)/16.0)].emplace_back(dx,dz);
             for(auto& [chunk_name,dpositions]:order){
-                shared_lock<shared_mutex>read(protect_chunk);
+                shared_lock<sms::shared_mutex>read(protect_chunk);
                 if(!open_air.contains(chunk_name)) {
                     read.unlock();
-                    lock_guard<shared_mutex>write(protect_chunk);
+                    lock_guard<sms::shared_mutex>write(protect_chunk);
                     cache_chunk(chunk_name);
                     for(auto& d:dpositions)
                         open[d.x+1][d.z+1]=open_air[chunk_name][(pos.x+d.x)&15][(pos.z+d.z)&15];
@@ -1967,7 +2139,7 @@ public:
     Vec<uint8_t,4> get_minimap_color(int x,int z) const {
         if(x<minimap_min_x||x>minimap_max_x||z<minimap_min_z||z>minimap_max_z)
             return Vec<uint8_t,4>{0,0,0,0};
-        shared_lock<shared_mutex>read(protect_minimap);
+        shared_lock<sms::shared_mutex>read(protect_minimap);
         return minimap[map_index(x,z)];
     }
     /// @brief 区域拷贝；返回值尺寸固定为 w*h（行优先，out[(dz)*w+dx] 对应世界坐标 (x0+dx, z0+dz)）。
@@ -1975,7 +2147,7 @@ public:
     vector<Vec<uint8_t,4>> copy_minimap_region(int x0,int z0,int w,int h) const {
         vector<Vec<uint8_t,4>>out(size_t(max(w,0))*size_t(max(h,0)),Vec<uint8_t,4>{0,0,0,0});
         if(w<=0||h<=0)return out;
-        shared_lock<shared_mutex>read(protect_minimap);
+        shared_lock<sms::shared_mutex>read(protect_minimap);
         for(int dz=0; dz<h; ++dz) {
             int wz=z0+dz;
             if(wz<minimap_min_z||wz>minimap_max_z)continue;
@@ -1989,11 +2161,94 @@ public:
     }
     /// @brief 整体快照拷贝，供 UI 每帧整体重绘时避免多次加锁。
     vector<Vec<uint8_t,4>> snapshot_minimap() const {
-        shared_lock<shared_mutex>read(protect_minimap);
+        shared_lock<sms::shared_mutex>read(protect_minimap);
         return minimap;
     }
     // =================================================
 
+    void (*on_chunk_write)(ivec2)=nullptr;//方块写入时的可选通知回调（用于导航区块缓存失效）
+    // 只读提取区块内每列的非空气方块位掩码（不污染或淘汰渲染/碰撞用的 chunk 缓存与 unsaved 集合）
+    void read_solid_columns(ivec2 name,uint64_t (&solid_lo)[256],uint64_t (&solid_hi)[256]){
+        memset(solid_lo,0,sizeof(solid_lo));
+        memset(solid_hi,0,sizeof(solid_hi));
+        auto extract_from_chunk=[&](const Chunk& ck){
+            for(int x=0;x<16;++x){
+                for(int z=0;z<16;++z){
+                    const int idx=(x<<4)|z;
+                    uint64_t slo=0,shi=0;
+                    for(int y=0;y<64;++y)
+                        if(ck[x][y][z].type!=BlockType::air)slo|=(1ULL<<y);
+                    for(int y=64;y<128;++y)
+                        if(ck[x][y][z].type!=BlockType::air)shi|=(1ULL<<(y-64));
+                    solid_lo[idx]=slo;
+                    solid_hi[idx]=shi;
+                }
+            }
+        };
+        // 1. 优先读取未压缩活跃区块缓存（包含最新未落盘修改）
+        {
+            shared_lock<sms::shared_mutex>read(protect_chunk);
+            auto it=chunk.find(name);
+            if(it!=chunk.end()){
+                extract_from_chunk(it->second);
+                return;
+            }
+        }
+        // 2. 其次读取内存中的 LZ4 压缩区块缓存
+        {
+            vector<char>comp;
+            {
+                shared_lock<sms::shared_mutex>read(protect_chunks);
+                auto it=chunks.find(name);
+                if(it!=chunks.end())comp=it->second;
+            }
+            if(!comp.empty()){
+                Chunk ck=decompress_chunk(comp);
+                extract_from_chunk(ck);
+                return;
+            }
+        }
+        // 3. 最后直接从磁盘读取 RLE 区块文件并解码到位掩码（单次打开文件，避免多余目录创建与属性查询系统调用）
+        vector<uint8_t>buf;
+        {
+            string sname=to_str(name);
+            fs::path dir=Path("region");
+            shared_lock<sms::shared_mutex>read(protect_disk);
+            ifstream fin(dir/(sname+chunk_extension),ios::binary|ios::ate);
+            if(!fin)fin.open(dir/(sname+"(保存完成)"+chunk_extension),ios::binary|ios::ate);
+            if(fin){
+                auto sz=fin.tellg();
+                if(sz>0){
+                    buf.resize(size_t(sz));
+                    fin.seekg(0);
+                    fin.read(reinterpret_cast<char*>(buf.data()),sz);
+                }
+            }
+        }
+        if(!buf.empty()){
+            constexpr size_t stride=sizeof(uint8_t)+sizeof(BlockType)+sizeof(uint8_t);
+            constexpr int total=128*16*16;
+            size_t pos=0;
+            int linear=0;
+            while(pos+stride<=buf.size()&&linear<total){
+                uint8_t s=buf[pos];
+                BlockType bt;
+                memcpy(&bt,&buf[pos+sizeof(uint8_t)],sizeof(BlockType));
+                pos+=stride;
+                if(s==0)continue;
+                int end=min(total,linear+int(s));
+                if(bt!=BlockType::air){
+                    for(int p=linear;p<end;++p){
+                        int y=p>>8;
+                        int xz=p&255;
+                        if(y<64)solid_lo[xz]|=(1ULL<<y);
+                        else solid_hi[xz]|=(1ULL<<(y-64));
+                    }
+                }
+                linear=end;
+            }
+        }
+    }
     void write(int x,int y,int z,Block block,bool cal);//用于程序内部写入方块
 }; inline chunks_struct chunks;
 
@@ -2023,7 +2278,7 @@ class faces_struct {
 private:
     array<vector<GPUFace>, 3> m_result;
     vector<GPUFace> m_buckets[6];
-    mutex m_merge_mutex;
+    sms::mutex m_merge_mutex;
 
     // ================= 面合并辅助结构体与函数 =================
 
@@ -2494,15 +2749,15 @@ private:
     ivec2 last_player_chunk,player_chunk,calculating_chunk;
     int last_dis;
     size_t last_mode;
-    mutex need_change;
-    condition_variable cv;
+    sms::mutex need_change;
+    sms::condition_variable cv;
     /// <summary>
     /// 重新计算指定区块的面合并结果。
     /// 流程：Box 拆解 → 位掩码剔除（方块内部 + 跨方块邻居）→ 按朝向分桶的 2D 贪心合并。
     /// </summary>
     /// <param name="chunk_coord">要重算的区块坐标</param>
     void merge_faces(ivec2 chunk_coord) {
-        lock_guard<mutex> merge_lock(m_merge_mutex);
+        lock_guard<sms::mutex> merge_lock(m_merge_mutex);
         for (int i = 0; i < 6; ++i) m_buckets[i].clear();
         for (int i = 0; i < 3; ++i) m_result[i].clear();
 
@@ -2606,7 +2861,7 @@ private:
             greedy_merge(m_buckets[f], Facing(f), m_result);
         }
 
-        lock_guard<mutex> lock(changing);
+        lock_guard<sms::mutex> lock(changing);
         faces[chunk_coord].swap(m_result);
         calculated.insert(chunk_coord);
     }
@@ -2627,6 +2882,135 @@ private:
         }
         return y;
     }
+    /// <summary>
+    /// 按当前渲染距离模式，从玩家所在区块由近到远枚举周围区块。
+    /// 多线程扫描与单线程按帧推进共用本函数，保证两者计算顺序完全一致。
+    /// </summary>
+    /// <param name="fn">回调 (dx,dz)->bool；返回 false 表示提前结束枚举</param>
+    /// <param name="center">枚举中心（玩家所在区块坐标）</param>
+        /// <summary>
+    /// 按当前渲染距离模式，从玩家所在区块由近到远枚举周围区块。
+    /// 多线程扫描与单线程按帧推进共用本函数，保证两者计算顺序完全一致。
+    /// 注意：各分支必须用花括号包住——分支末尾是 if(...)return; 形式，
+    /// 不加花括号时后面的 else 会被这个内层 if 抢走（悬垂 else），整条分派链会失效。
+    /// </summary>
+    /// <param name="fn">回调 (dx,dz)->bool；返回 false 表示提前结束枚举</param>
+    /// <param name="center">枚举中心（玩家所在区块坐标）</param>
+    template<class Fn>
+    void for_each_near_chunk(Fn&& fn,ivec2 center) {
+        auto visit=[&](int dx,int dz){ return fn(dx,dz); };
+        if(stage.settings.render_distance_mode==0){//曼哈顿距离模式
+            for(int i=0; i<=view_distance; i++) //以玩家所在区块为中心，按照曼哈顿距离从近到远的顺序计算需要的区块的面
+                for(int j=0; j<2*i+1; j++)
+                    for(int k=-1; k<=1; k+=2)
+                        if(!visit(k*(i-abs(i-j)),i-j))return;
+        }else if(stage.settings.render_distance_mode==1){//切比雪夫距离模式
+            for(int d=0; d<=view_distance; d++) {
+                if(d==0){ if(!visit(0,0))return; continue; }//中心点单独处理
+                for(int dz:{-d,d})//上下边：dz=±d，dx从-d到d
+                    for(int dx=-d; dx<=d; dx++)
+                        if(!visit(dx,dz))return;
+                for(int dx:{-d,d})//左右边：dx=±d，dz从-d+1到d-1（避免重复处理角点）
+                    for(int dz=-d+1; dz<=d-1; dz++)
+                        if(!visit(dx,dz))return;
+            }
+        }else{//欧几里得距离
+            for(size_t r2=0;r2<=size_t(view_distance)*view_distance;r2++){
+                if(r2==0){ if(!visit(0,0))return; continue; }
+                ivec2 d(0,int(r2));
+                vector<ivec2>cks;
+                while(d.z>=d.x){//1/8圆环-寻点
+                    int dr=d.x*d.x+d.z*d.z-int(r2);
+                    if(dr==0){ cks.push_back(d);d.x++; }
+                    if(dr<0)d.x++;
+                    else if(dr>0)d.z--;
+                }
+                for(ivec2& i:cks){//8向对称-计算
+                    if(i.x==0||i.x==i.z)
+                        for(int s=0;s<4;s++){
+                            auto [dx,dz]=i;
+                            if(s&1)swap(dx,dz);
+                            if(s==1||s==2)dz=-dz;
+                            if(s>=2)dx=-dx;
+                            if(!visit(dx,dz))return;
+                        }
+                    else for(int s=0;s<8;s++){
+                        auto [dx,dz]=i;
+                        if(s&1)swap(dx,dz);
+                        if(2<=s&&s<=5)dz=-dz;
+                        if(s>=4)dx=-dx;
+                        if(!visit(dx,dz))return;
+                    }
+                }
+            }
+        }
+    }
+/// <summary>
+    /// 计算玩家附近全部缺失区块（多线程版本的后台循环使用）。
+    /// 玩家跨区块或渲染距离变化时提前结束本轮，由外层重新扫描。
+    /// </summary>
+    void cache_all_near_chunks() {
+        const ivec2 center={floor(player.x/16),floor(player.z/16)};
+        for_each_near_chunk([&](int dx,int dz)->bool{
+            ivec2 ck{center.x+dx,center.y+dz};
+            if(calculated.contains(ck))return true;
+            calculating_chunk=ck;
+            calculating=1;
+            merge_faces(ck);
+            {
+                lock_guard<sms::mutex>lock2(changing);
+                if(calculating)calculated.insert(ck);
+            }
+            return unchanged();//玩家移动/距离变化时中止本轮
+        },center);
+    }
+    /// <summary>
+    /// 计算最近的缺失区块，只算一个（单线程版本按帧推进使用）。
+    /// </summary>
+    /// <returns>true 表示本次算出了一个区块；false 表示附近区块都已缓存</returns>
+    bool cache_next_chunk() {
+        const ivec2 center={floor(player.x/16),floor(player.z/16)};
+        bool computed=false;
+        for_each_near_chunk([&](int dx,int dz)->bool{
+            ivec2 ck{center.x+dx,center.y+dz};
+            if(calculated.contains(ck))return true;
+            calculating_chunk=ck;
+            calculating=1;
+            merge_faces(ck);
+            {
+                lock_guard<sms::mutex>lock2(changing);
+                if(calculating)calculated.insert(ck);
+            }
+            computed=true;
+            // 单线程下不存在"正在计算"的并发窗口，立即清空取消标记：
+            // 否则之后对同一区块的 recal_chunk 会误判为"计算中"而跳过重算，
+            // 导致该区块的方块改动不刷新（多线程版本靠下一轮扫描自愈，单线程没有下一轮）。
+            calculating=0;
+            calculating_chunk=ivec2(INT_MIN,INT_MIN);
+            return false;//每帧只算一个，把剩余时间片留给主循环
+        },center);
+        return computed;
+    }
+    /// <summary>
+    /// 删除已经不在当前渲染距离内的区块缓存。
+    /// </summary>
+    void drop_stale_chunks() {
+        const ivec2 center={floor(player.x/16),floor(player.z/16)};
+        unordered_set<ivec2> keep;
+        for_each_near_chunk([&](int dx,int dz)->bool{
+            keep.insert(ivec2(center.x+dx,center.y+dz));
+            return true;
+        },center);
+        vector<ivec2> stale;
+        {
+            lock_guard<sms::mutex>lock(changing);
+            for(const auto&ck:calculated)
+                if(!keep.contains(ck))stale.push_back(ck);
+            for(const auto&ck:stale)calculated.erase(ck);
+        }
+        for(const auto&ck:stale)faces.erase(ck);
+    }
+#if SMS_MULTI_THREAD
     void auto_cache_faces() {
         try{
             region_init.acquire();
@@ -2634,77 +3018,11 @@ private:
             textures_ready.release();   // 归还令牌，保证其它消费者也能通过（一次性门闩语义）
             while(1) {
                 unchanged(1);
-                unordered_set<ivec2 >unnamed;
                 do{
-                    unnamed=calculated;//未被提及，即需要删除的区块坐标集合
-                    last_player_chunk={floor(player.x/16),floor(player.z/16)};
-                    auto process_chunk=[&](int dx,int dz){
-                        calculating_chunk=make_pair(
-                            last_player_chunk.first+dx,
-                            last_player_chunk.second+dz);
-                        unnamed.erase(calculating_chunk);
-                        if(!calculated.contains(calculating_chunk)) {
-                            calculating=1;
-                            merge_faces(calculating_chunk);
-                            //cached=0;//触发提前退出，回到while开头重新扫描
-                            lock_guard<mutex>lock2(changing);
-                            if(calculating)calculated.insert(calculating_chunk);
-                        }
-                    };
-                    if(stage.settings.render_distance_mode==0)//曼哈顿距离模式
-                        for(int i=0; i<=view_distance&&unchanged(); i++) //以玩家所在区块为中心，按照曼哈顿距离从近到远的顺序计算需要的区块的面
-                            for(int j=0; j<2*i+1&&unchanged(); j++)
-                                for(int k=-1; k<=1&&unchanged(); k+=2)
-                                    process_chunk(k*(i-abs(i-j)),i-j);
-                    else if(stage.settings.render_distance_mode==1)//切比雪夫距离模式
-                        for(int d=0; d<=view_distance&&unchanged(); d++) {
-                            if(d==0){ process_chunk(0,0);continue; }//中心点单独处理
-                            for(int dz:{-d,d})//上下边：dz=±d，dx从-d到d
-                                for(int dx=-d; dx<=d&&unchanged(); dx++)
-                                    process_chunk(dx,dz);
-                            for(int dx:{-d,d})//左右边：dx=±d，dz从-d+1到d-1（避免重复处理角点）
-                                for(int dz=-d+1; dz<=d-1&&unchanged(); dz++)
-                                    process_chunk(dx,dz);
-                        }
-                    else//欧几里得距离
-                        for(size_t r2=0;r2<=view_distance*view_distance&&unchanged();r2++){
-                            if(r2==0){ process_chunk(0,0);continue; }
-                            ivec2 d(0,r2);
-                            vector<ivec2>cks;
-                            while(d.z>=d.x){//1/8圆环-寻点
-                                int dr=d.x*d.x+d.z*d.z-r2;
-                                if(dr==0){ cks.push_back(d);d.x++; }
-                                if(dr<0)d.x++;
-                                else if(dr>0)d.z--;
-                            }
-                            for(ivec2& i:cks){//8向对称-计算
-                                if(!unchanged())break;
-                                if(i.x==0||i.x==i.z)
-                                    for(int s=0;s<4&&unchanged();s++){
-                                        auto [dx,dz]=i;
-                                        if(s&1)swap(dx,dz);
-                                        if(s==1||s==2)dz=-dz;
-                                        if(s>=2)dx=-dx;
-                                        process_chunk(dx,dz);
-                                    }
-                                else for(int s=0;s<8&&unchanged();s++){
-                                    auto [dx,dz]=i;
-                                    if(s&1)swap(dx,dz);
-                                    if(2<=s&&s<=5)dz=-dz;
-                                    if(s>=4)dx=-dx;
-                                    process_chunk(dx,dz);
-                                }
-                            }
-                        }
+                    cache_all_near_chunks();
                 } while(!unchanged(1));
-                for(auto& ck:unnamed) { //删除不再需要的区块
-                    {
-                        lock_guard<mutex>lock2(changing);
-                        calculated.erase(ck);
-                    }
-                    faces.erase(ck);
-                }
-                unique_lock<mutex>lock(need_change);
+                drop_stale_chunks();//删除不再需要的区块
+                unique_lock<sms::mutex>lock(need_change);
                 cv.wait(lock,[&] { return !unchanged(); });
             }
         }
@@ -2715,8 +3033,28 @@ private:
             Error("auto_cache_faces中发生未知错误");
         }
     }
+#else
 public:
-    mutex changing;
+    /// <summary>
+    /// 单线程版本：由主线程每帧调用，按时间预算推进区块面合并。
+    /// 时间片用完即返回，下一帧接着从最近的缺失区块继续。
+    /// </summary>
+    /// <param name="budget_ms">本帧允许占用的毫秒数</param>
+    void tick(double budget_ms=3.0) {
+        // 等价于多线程版本的两道门闩：区域数据与方块纹理分类就绪后才开始分桶
+        if(!region_inited||!textures_classified.load())return;
+        const auto begin=steady_clock::now();
+        while(duration<double,milli>(steady_clock::now()-begin).count()<budget_ms){
+            if(!cache_next_chunk())break;
+        }
+        if(!unchanged()){//玩家跨区块 / 渲染距离变化：清理旧缓存并记录新状态
+            drop_stale_chunks();
+            unchanged(1);
+        }
+    }
+#endif
+public:
+    sms::mutex changing;
     unordered_set<ivec2 >calculated;//储存已计算过面的区块坐标
     unordered_map<ivec2,array<vector<GPUFace>,3>>faces;//储存区块坐标与面列表的映射
     /// <summary>
@@ -2742,7 +3080,7 @@ public:
         if(!unchanged())cv.notify_one();
     }
     faces_struct():last_player_chunk{floor(player.x/16),floor(player.z/16)} {
-#ifndef NO_RENDER
+#if !defined(NO_RENDER) && SMS_MULTI_THREAD
         thread(&faces_struct::auto_cache_faces,this).detach();
 #endif
     }
@@ -2762,7 +3100,7 @@ inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
     if(y<-Ydelta||y>max_Y)return;
     ivec2 name={floor(x/16.0),floor(z/16.0)};
     {
-        lock_guard<shared_mutex>write_to_chunk(protect_chunk);
+        lock_guard<sms::shared_mutex>write_to_chunk(protect_chunk);
         cache_chunk(x,z);
         chunk[name][x&15][y+Ydelta][z&15]=block;
         changed.insert(name);
@@ -2780,7 +3118,7 @@ inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
         }
 
         if(contains(x,minimap_min_x,minimap_max_x)&&contains(z,minimap_min_z,minimap_max_z)){//单列小地图刷新
-            lock_guard<shared_mutex>write_to_minimap(protect_minimap);
+            lock_guard<sms::shared_mutex>write_to_minimap(protect_minimap);
             Vec<uint8_t,4> color={0,0,0,0};
             if(op.has_value())
                 color=block_top_average_color[int(chunk[name][x&15][*op][z&15].type)];
@@ -2788,11 +3126,12 @@ inline void chunks_struct::write(int x,int y,int z,Block block,bool cal=1) {
             minimap_updated.store(true,memory_order_relaxed);
         }
 #endif
-        lock_guard<shared_mutex>write_to_chunks(protect_chunks);
+        lock_guard<sms::shared_mutex>write_to_chunks(protect_chunks);
         if(chunks.contains(name)){
             chunks.erase(name); unsaved.erase(name); chunks_order.erase(name);
         }
     }
+    if(on_chunk_write)on_chunk_write(name);//通知导航缓存该区块已变化
 #ifndef NO_RENDER
     if(cal)ChunksFaces.recal_chunk(x,z);
 #endif
@@ -2999,7 +3338,7 @@ void control() {
     if(stage.world.navigating){
         bool route_empty=0,reached=0;
         {
-            shared_lock<shared_mutex> read(stage.world.protect_route);
+            shared_lock<sms::shared_mutex> read(stage.world.protect_route);
             route_empty=stage.world.route.empty();
             reached=!route_empty&&ivec3(player.position)==ivec3(stage.world.route.back());
         }
@@ -3130,7 +3469,8 @@ int command_compliter(const string& content){
                 fill(start,end,block,force);
                 stage.world.message.set("已强制填充","提示",{Config::confirm});
             }
-            else thread(fill,start,end,block,force).detach();
+            // 多线程版本交给后台线程；单线程版本由 run_background 就地执行（见 concurrency.h）
+            else run_background(fill,start,end,block,force);
         }else if(command=="/setblock"){
 			ivec3 pos=vec3_reader(stream);
             Block block=read_block(stream);

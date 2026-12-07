@@ -1,0 +1,491 @@
+class chunks_struct {
+private:
+    shared_mutex protect_chunks,protect_chunk,protect_disk;
+
+    //以下为受protect_chunks保护的变量
+    unordered_map<ivec2,vector<char>>chunks;//压缩后的区块们
+    unordered_set<ivec2 >unsaved;//储存从硬盘读取后经过修改的区块名（chunks中与硬盘中不一致）
+    upgraded_list<ivec2 >chunks_order;//按加入内存的时间顺序储存加入chunks的区块的坐标（最新的在最后面）
+
+    //以下为受protect_chunk保护的变量
+    unordered_map<ivec2,Chunk>chunk={}; //最近被调用的一个未压缩区块的缓存（附带区块名）
+    unordered_set<ivec2 >changed;//chunk是否有修改未保存至chunks或硬盘中
+    upgraded_list<ivec2 >chunk_order;
+    unordered_map<ivec2,array<array<optional<uint8_t>,16>,16>>open_air;//储存不露天的最高y值
+
+    string to_str(ivec2& a) {
+        return i_s(a.x)+"_"+i_s(a.z);
+    }
+    vector<char>compress_chunk(const Chunk& chunk) {// 压缩区块数据到字节流
+        //LZ4 压缩需要预先分配缓冲区（最大压缩大小由LZ4_compressBound计算）
+        int max_compressed_size=LZ4_compressBound(sizeof(Chunk));
+        vector<char>compressed(max_compressed_size);
+        int actual_size=LZ4_compress_default(//压缩原始区块数据（将chunk视为连续内存块）
+            reinterpret_cast<const char*>(&chunk),
+            compressed.data(),
+            sizeof(Chunk),
+            max_compressed_size
+        );
+        if(actual_size<0)throw runtime_error("错误：lz4压缩出错");
+        compressed.resize(actual_size);//裁剪到实际压缩大小
+        return compressed;
+    }
+    Chunk decompress_chunk(const vector<char>& compressed_data) {//解压字节流到区块结构
+        Chunk chunk;
+        //解压到原始区块大小的缓冲区
+        int decompressed_size=LZ4_decompress_safe(
+            compressed_data.data(),
+            reinterpret_cast<char*>(&chunk),
+            compressed_data.size(),
+            sizeof(Chunk)
+        );
+        if(decompressed_size<0)throw runtime_error("错误：lz4解压出错");//return Chunk{};//+i_s(-decompressed_size-compressed_data.size())+"!"
+        return chunk;
+    }
+    fs::path make_path(const string& name) {
+        using namespace fs;
+        path directory=Path("region");
+        create_directories(directory);//当"区块"文件夹不存在时创建"区块"路径
+        return directory/path(name+chunk_extension);
+    }
+    static void save_block(uint8_t s,ofstream& fout,Block block) {
+        if(s<=0)return;//throw runtime_error("1");
+        fout.write((char*)&s,sizeof(s));//写入连续的相同方块个数
+        fout.write((char*)&block.type,sizeof(block.type));
+        fout.write((char*)&block.sv,sizeof(block.sv));
+    }
+    void save_chunk(ivec2  chunk_name,const Chunk& chunk) {//保存区块到硬盘
+        string filename=to_str(chunk_name);
+        tuple<int,int,int>k;
+        for(int y=127; y>=0; y--)
+            for(int x=15; x>=0; x--)
+                for(int z=15; z>=0; z--)
+                    if(chunk[x][y][z].type!=BlockType::air||(x==0&&y==0&&z==0)) {
+                        k=make_tuple(x,y,z);
+                        x=y=z=-1;
+                    }
+        if(k==tuple{0,0,0}){//不保存空区块
+            fs::remove(make_path(filename));
+            return;
+        }
+        ofstream fout(make_path(filename+"(保存中)"),ios::binary);
+        Block same={BlockType::air,0};
+        uint8_t s=0;
+        for(int y=0; y<=127; y++)
+            for(int x=0; x<=15; x++)
+                for(int z=0; z<=15; z++) {
+                    if(chunk[x][y][z]==same&&s<255)s++;//统计连续的相同方块个数
+                    else {//当当前方块种类变化时，结束统计并写入硬盘
+                        save_block(s,fout,same);
+                        same=chunk[x][y][z];
+                        s=1;
+                    }
+                    if(k==make_tuple(x,y,z)) {
+                        save_block(s,fout,same);
+                        s=0;
+                        x=y=z=128;
+                    }
+                }
+        if(s>0)save_block(s,fout,same);
+        fout.close();
+        fs::rename(make_path(filename+"(保存中)"),make_path(filename+"(保存完成)"));
+        fs::remove(make_path(filename));
+        fs::rename(make_path(filename+"(保存完成)"),make_path(filename));
+    }
+    void recal_open_air(ivec2 name){//其他成员函数在调用此函数时，必须先 lock_guard<shared_mutex>write(protect_chunk);，且保证chunk中有该区块
+        const Chunk& ck=chunk[name];
+        auto& open=open_air[name];
+        for(size_t x=0;x<16;x++)
+            for(size_t z=0;z<16;z++){
+                int y=127;while(y>=0&&chunk[name][x][y][z].type==BlockType::air)y--;
+                auto& op=open[x][z];
+                if(y<0)op=nullopt;
+                else op=y;
+            }
+    }
+    void cache_chunk(ivec2 name) { //其他成员函数在调用此函数时，必须先 lock_guard<shared_mutex>write(protect_chunk);
+        static bool first_cathe=1;
+        if(chunk.contains(name)&&!first_cathe)return;
+        first_cathe=0;
+        auto save_chunk_to_chunks=[&](ivec2 name,Chunk& chunk){
+            lock_guard<shared_mutex>write_to_chunks(protect_chunks);
+            chunks[name]=move(compress_chunk(chunk));
+            unsaved.insert(name);
+            chunks_order.push_back(name);//更新使用活跃顺序
+            if(chunks.size()>=max_chunks_size) {//反向LRU淘汰
+                ivec2 save_name=chunks_order.front();
+                if(unsaved.contains(save_name)) {
+                    lock_guard<shared_mutex>write_to_disk(protect_disk);
+                    save_chunk(save_name,move(decompress_chunk(chunks[save_name])));//将最久未使用的区块保存到硬盘
+                    unsaved.erase(save_name);
+                }
+                chunks.erase(save_name);
+                chunks_order.erase(save_name);
+            }
+        };
+        if(chunks.contains(name)) {
+            shared_lock<shared_mutex>read(protect_chunks);
+            chunk[name]=move(decompress_chunk(chunks[name]));//解压区块并访问数据
+        }
+        else {//如果chunks没有该区块，则从硬盘读取区块文件
+            {
+                lock_guard<shared_mutex>write(protect_disk);
+                if(fs::exists(make_path(to_str(name)+"(保存完成)"))) {
+                    fs::remove(make_path(to_str(name)));
+                    fs::rename(make_path(to_str(name)+"(保存完成)"),make_path(to_str(name)));
+                }
+            }
+            chunk[name]={};//如果硬盘无该区块的文件，则chunk为空区块
+            if(fs::exists(make_path(to_str(name)))) {
+                shared_lock<shared_mutex>read(protect_disk);
+                ifstream fin(make_path(to_str(name)),ios::binary);
+                if(!fin)throw runtime_error("错误：无法打开区块文件");
+                else {//读取文件到chunk
+                    uint8_t s=0;
+                    Block same{BlockType::air,0};
+                    string str;
+                    bool end=0;//是否已到达文件末尾
+#ifdef need_block_check//在调试阶段检查方块id是否越界
+#define block_check(name,x,y,z,block,branch) if(block.first>=BlockType::COUNT){\
+    string error=format("cache_chunk在分支{}中发生错误：不存在的方块id：{}。位置：区块({},{})，相对坐标({},{},{})。将替换为空气",branch,int(block.first),name.x,name.z,x,y,z);\
+    block.first=BlockType::air;\
+    Error(error);\
+}
+#else
+#define block_check(name,x,y,z,block,branch)
+#endif
+                    /*auto block_check=[](ivec2& name,int& x,int& y,int& z,Block& block,const string& branch){
+                        if(block.first>=BlockType::COUNT){
+                            string error=format("cache_chunk在分支{}中发生错误：不存在的方块id：{}。位置：区块({},{})，相对坐标({},{},{})。将替换为空气",branch,int(block.first),name.x,name.z,x,y,z);
+                            block.first=BlockType::air;
+                            Error(error);
+                        }
+                    };*/
+                    for(int y=0; y<=127; y++)
+                        for(int x=0; x<=15; x++)
+                            for(int z=0; z<=15; z++) {
+                                Block& block=chunk[name][x][y][z];
+                                if(end) {
+                                    block=Block(BlockType::air,0);
+                                    block_check(name,x,y,z,block,"end");
+                                    continue;
+                                }
+                                if(s>0) {
+                                    block=same;
+                                    s--;
+                                    block_check(name,x,y,z,block,"s>0");
+                                    continue;
+                                }
+                                if(!fin.read((char*)&s,sizeof(s))) {
+                                    end=1;
+                                    block={BlockType::air,0};
+                                    continue;
+                                }
+                                fin.read((char*)&same.type,sizeof(same.type));
+                                fin.read((char*)&same.sv,sizeof(same.sv));
+                                block=same;
+                                block_check(name,x,y,z,block,"Default");
+                                s--;
+                            }
+                    fin.close();
+#undef block_check
+                }
+            }
+        }
+        chunk_order.push_back(name);
+        if(!open_air.contains(name))recal_open_air(name);
+        if(chunk.size()>=max_chunk_size) {//chunk超限时删去最旧元素
+            ivec2 save_name=chunk_order.front();
+            if(changed.contains(save_name)||!chunks.contains(name))save_chunk_to_chunks(save_name,chunk[save_name]);
+            chunk.erase(save_name); changed.erase(save_name); chunk_order.erase(save_name);
+        }
+    }
+    void cache_chunk(int x,int z) {
+        cache_chunk({floor(x/16.0),floor(z/16.0)});
+    }
+public:
+    void auto_save_chunk_to_disk() {
+        try{
+            region_init.acquire();
+            while(1) {
+                {
+                    shared_lock<shared_mutex>read(protect_chunk);
+                    if(changed.empty()) {
+                        read.unlock();
+                        this_thread::sleep_for(chrono::seconds(1));
+                        continue;
+                    }
+                }
+                unique_lock<shared_mutex>write_to_disk(protect_disk,defer_lock);
+                unique_lock<shared_mutex>write_to_chunk(protect_chunk,defer_lock);
+                lock(write_to_disk,write_to_chunk);//同时上锁，避免死锁
+                if(changed.empty())continue;//避免*changed.begin()内存越界
+                ivec2 name=*changed.begin();
+                changed.erase(name);//该操作视为修改了chunk体系
+                Chunk ram=chunk[name];write_to_chunk.unlock();
+                save_chunk(name,ram);
+            }
+        }
+        catch(const exception& e){
+            Error("auto_save_chunk_to_disk中发生错误："+string(e.what()));
+        }
+        catch(...) {
+            Error("auto_save_chunk_to_disk中发生未知错误");
+        }
+    }
+    void auto_save_chunks_to_disk() {
+        try{
+            region_init.acquire();
+            while(1) {
+                {
+                    shared_lock<shared_mutex>read(protect_chunks);
+                    if(unsaved.empty()) {
+                        read.unlock();
+                        this_thread::sleep_for(chrono::seconds(1));
+                        continue;
+                    }
+                }
+                //LOGI("auto_save_chunks_to_disk");
+                unique_lock<shared_mutex>write_to_disk(protect_disk,defer_lock);
+                unique_lock<shared_mutex>write_to_chunks(protect_chunks,defer_lock);
+                lock(write_to_disk,write_to_chunks);//同时上锁，避免死锁
+                if(unsaved.empty())continue;//避免*unsaved.begin()内存越界
+                ivec2  name=*unsaved.begin();
+                unsaved.erase(name);
+                if(changed.contains(name)){//chunk有更新，chunks部分作废
+                    chunks.erase(name); chunks_order.erase(name);
+                }
+                else{
+                    vector<char>ram=chunks[name]; write_to_chunks.unlock();
+                    save_chunk(name,move(decompress_chunk(ram)));
+                }
+            }
+        }
+        catch(const exception& e){
+            Error("auto_save_chunks_to_disk中发生错误："+string(e.what()));
+        }
+        catch(...) {
+            Error("auto_save_chunks_to_disk中发生未知错误");
+        }
+    }
+    chunks_struct() {
+#ifndef NO_RENDER
+        thread(&chunks_struct::auto_save_chunk_to_disk,this).detach();
+        thread(&chunks_struct::auto_save_chunks_to_disk,this).detach();
+#endif
+    }
+    void save() {//保存所有区块到硬盘
+        unique_lock<shared_mutex>write_disk(protect_disk,defer_lock);
+        unique_lock<shared_mutex>write_chunk(protect_chunk,defer_lock);
+        unique_lock<shared_mutex>write_chunks(protect_chunks,defer_lock);
+        lock(write_disk,write_chunk,write_chunks);
+        while(!unsaved.empty()) {
+            ivec2 name=*unsaved.begin();
+            if(changed.contains(name)){//chunk有更新，chunks部分作废
+                chunks.erase(name); chunks_order.erase(name);
+            }
+            else save_chunk(name,move(decompress_chunk(chunks[name])));
+            unsaved.erase(name);
+        }
+        while(!changed.empty()) {
+            ivec2  name=*changed.begin();
+            save_chunk(name,chunk[name]);
+            changed.erase(name);
+        }
+    }
+    const Block operator()(int x,int y,int z) {//只用于读取，不用于写入（因为不会触发changed）
+        //LOGI("debug_sign operator() call");
+        if(y<-Ydelta||y>max_Y)return {BlockType::air,0};
+        ivec2 name={floor(x/16.0),floor(z/16.0)};
+        shared_lock<shared_mutex>read(protect_chunk);//保护判断chunk.contains(name)
+        if(!chunk.contains(name)) {
+            read.unlock();
+            lock_guard<shared_mutex>write(protect_chunk);
+            cache_chunk(x,z);
+            return chunk[name][x&15][y+Ydelta][z&15];
+        }
+        return chunk[name][x&15][y+Ydelta][z&15];
+    }
+    const Block operator()(float x,float y,float z) {
+        return this->operator()(int(floor(x)),int(floor(y)),int(floor(z)));
+    }
+    const Block operator()(vec3 pos) {
+        return this->operator()(int(floor(pos.x)),int(floor(pos.y)),int(floor(pos.z)));
+    }
+    Chunk operator[](ivec2 name) { //只用于读取，建议使用move()语义
+        shared_lock<shared_mutex>read(protect_chunk);//保护判断chunk.contains(name)
+        if(!chunk.contains(name)) {
+            read.unlock();
+            lock_guard<shared_mutex>write(protect_chunk);
+            cache_chunk(name);
+            return chunk[name];
+        }
+        return chunk[name];
+    }
+    bool is_open_air(int x,int y,int z){//返回该方块及以上是否全为空（露天）
+        ivec2 name={floor(x/16.0),floor(z/16.0)};
+        optional<uint8_t>* op=nullptr;
+        shared_lock<shared_mutex>read(protect_chunk);//保护判断open_air.contains(name)
+        if(!open_air.contains(name)) {
+            read.unlock();
+            lock_guard<shared_mutex>write(protect_chunk);
+            cache_chunk(name);
+            op=&open_air[name][x&15][z&15];
+        }
+        else op=&open_air[name][x&15][z&15];
+        if(!op->has_value())return true;
+        else return y+Ydelta>op->value();
+    }
+    int get_open_air_weight(ivec3 pos){
+        int basic_weight;
+        switch(stage.settings.huge_open_air_weight){
+        case 0:basic_weight=1;break;//关闭
+        case 1:basic_weight=20;break;//开启
+        case 2:{//自动权衡
+            if(!stage.world.navigating){ basic_weight=1;break; }
+
+            // 方式一：靠近终点时提高权值基准
+           // 距离终点 100 以内权值为 20，200 以外为 1，中间线性插值
+            basic_weight=clamp<int>(linear_map(
+                Distance(stage.world.destination-ivec3(player.position)),
+                100,200,20,1),//映射参数
+                1,20);//钳制参数
+
+            // 方式二：靠近玩家时提高权值基准
+             // 距离玩家 30 以内权值为 20，60 以外为 1，中间线性插值
+            int weight_near_player=clamp<int>(linear_map(
+                Distance(vec3(pos)-player.position),
+                30,60,20,1),
+                1,20);
+
+            // 最终权值基准取两路的最大值，兼顾"近处避雨"与"临近终点收尾"
+            basic_weight=max(basic_weight,weight_near_player);
+            break;
+        }
+        }
+        if(is_open_air(pos.x,pos.y,pos.z))return basic_weight*20;//露天方块
+        ivec2 name(pos.x/16.0,pos.z/16.0);
+        cache_chunk(name);
+        int h=pos.y;while(chunk[name][pos.x&15][h+Ydelta][pos.z&15].type==BlockType::air&&h>=-Ydelta)h++;//找到该方块上方第一个非空气方块
+        array<array<optional<uint8_t>,3>,3>open;//储存周围3*3格的露天方块最高y值
+        if(contains(pos.x&15,1,14)&&contains(pos.z&15,1,14)){//pos在区块内部
+            for(int dx=-1;dx<=1;dx++)
+                for(int dz=-1;dz<=1;dz++)
+                    if(dx!=0||dz!=0)
+                        open[dx+1][dz+1]=open_air[name][(pos.x&15)+dx][(pos.z&15)+dz];
+        }
+        else{
+            unordered_map<ivec2,vector<ivec2>>order;//按所属区块划分访问顺序以加速
+            for(int dx=-1;dx<=1;dx++)
+                for(int dz=-1;dz<=1;dz++)
+                    if(dx!=0||dz!=0)
+                        order[ivec2((pos.x+dx)/16.0,(pos.z+dz)/16.0)].emplace_back(dx,dz);
+            for(auto& [chunk_name,dpositions]:order){
+                shared_lock<shared_mutex>read(protect_chunk);
+                if(!open_air.contains(chunk_name)) {
+                    read.unlock();
+                    lock_guard<shared_mutex>write(protect_chunk);
+                    cache_chunk(chunk_name);
+                    for(auto& d:dpositions)
+                        open[d.x+1][d.z+1]=open_air[chunk_name][(pos.x+d.x)&15][(pos.z+d.z)&15];
+                }
+                else for(auto& d:dpositions)
+                    open[d.x+1][d.z+1]=open_air[chunk_name][(pos.x+d.x)&15][(pos.z+d.z)&15];
+            }
+        }
+
+        int weight=0;
+        for(int dx=-1;dx<=1;dx++)
+            for(int dz=-1;dz<=1;dz++)
+                if(dx!=0||dz!=0){
+                    auto& op=open[dx+1][dz+1];
+                    if(!op.has_value()||op.value()+1<h)
+                        weight+=(dx*dz?1:2)*basic_weight;//角落为basic_weight，接壤边为basic_weight*2
+                }
+        return weight;//weight最高为basic_weight*12
+    }
+    void (*on_chunk_write)(ivec2)=nullptr;//方块写入时的可选通知回调（用于导航区块缓存失效）
+    // 只读提取区块内每列的非空气方块位掩码（不污染或淘汰渲染/碰撞用的 chunk 缓存与 unsaved 集合）
+    void read_solid_columns(ivec2 name,uint64_t (&solid_lo)[256],uint64_t (&solid_hi)[256]){
+        memset(solid_lo,0,sizeof(solid_lo));
+        memset(solid_hi,0,sizeof(solid_hi));
+        auto extract_from_chunk=[&](const Chunk& ck){
+            for(int x=0;x<16;++x){
+                for(int z=0;z<16;++z){
+                    const int idx=(x<<4)|z;
+                    uint64_t slo=0,shi=0;
+                    for(int y=0;y<64;++y)
+                        if(ck[x][y][z].type!=BlockType::air)slo|=(1ULL<<y);
+                    for(int y=64;y<128;++y)
+                        if(ck[x][y][z].type!=BlockType::air)shi|=(1ULL<<(y-64));
+                    solid_lo[idx]=slo;
+                    solid_hi[idx]=shi;
+                }
+            }
+        };
+        // 1. 优先读取未压缩活跃区块缓存（包含最新未落盘修改）
+        {
+            shared_lock<shared_mutex>read(protect_chunk);
+            auto it=chunk.find(name);
+            if(it!=chunk.end()){
+                extract_from_chunk(it->second);
+                return;
+            }
+        }
+        // 2. 其次读取内存中的 LZ4 压缩区块缓存
+        {
+            vector<char>comp;
+            {
+                shared_lock<shared_mutex>read(protect_chunks);
+                auto it=chunks.find(name);
+                if(it!=chunks.end())comp=it->second;
+            }
+            if(!comp.empty()){
+                Chunk ck=decompress_chunk(comp);
+                extract_from_chunk(ck);
+                return;
+            }
+        }
+        // 3. 最后直接从磁盘读取 RLE 区块文件并解码到位掩码（单次打开文件，避免多余目录创建与属性查询系统调用）
+        vector<uint8_t>buf;
+        {
+            string sname=to_str(name);
+            fs::path dir=Path("region");
+            shared_lock<shared_mutex>read(protect_disk);
+            ifstream fin(dir/(sname+chunk_extension),ios::binary|ios::ate);
+            if(!fin)fin.open(dir/(sname+"(保存完成)"+chunk_extension),ios::binary|ios::ate);
+            if(fin){
+                auto sz=fin.tellg();
+                if(sz>0){
+                    buf.resize(size_t(sz));
+                    fin.seekg(0);
+                    fin.read(reinterpret_cast<char*>(buf.data()),sz);
+                }
+            }
+        }
+        if(!buf.empty()){
+            constexpr size_t stride=sizeof(uint8_t)+sizeof(BlockType)+sizeof(uint8_t);
+            constexpr int total=128*16*16;
+            size_t pos=0;
+            int linear=0;
+            while(pos+stride<=buf.size()&&linear<total){
+                uint8_t s=buf[pos];
+                BlockType bt;
+                memcpy(&bt,&buf[pos+sizeof(uint8_t)],sizeof(BlockType));
+                pos+=stride;
+                if(s==0)continue;
+                int end=min(total,linear+int(s));
+                if(bt!=BlockType::air){
+                    for(int p=linear;p<end;++p){
+                        int y=p>>8;
+                        int xz=p&255;
+                        if(y<64)solid_lo[xz]|=(1ULL<<y);
+                        else solid_hi[xz]|=(1ULL<<(y-64));
+                    }
+                }
+                linear=end;
+            }
+        }
+    }
+    void write(int x,int y,int z,Block block,bool cal);//用于程序内部写入方块
+}; inline chunks_struct chunks;

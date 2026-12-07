@@ -1,8 +1,13 @@
 #pragma once
 //#include"esUtil.h"
+#if defined(__EMSCRIPTEN__)
+// 微信小游戏：没有 EGL，WebGL2 上下文由 JS 侧画布创建
+#include <GLES3/gl32.h>
+#else
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl32.h>
+#endif
 #include <vector>
 #include <string>
 #include<system_error>
@@ -24,11 +29,30 @@
 //#define GBK UTF_8
 using namespace std;
 namespace fs=filesystem;
+
+/// 临时切到反色混合（alpha=-1 的绘制语义），析构时恢复标准 alpha 混合。
+/// 用 RAII 保证即使绘制过程抛异常，也不会把 GL 混合状态泄漏到后续的 3D 通道。
+struct InverseBlendGuard{
+    InverseBlendGuard(){glBlendFunc(GL_ONE_MINUS_DST_COLOR,GL_ZERO);}
+    ~InverseBlendGuard(){glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);}
+    InverseBlendGuard(const InverseBlendGuard&)=delete;
+    InverseBlendGuard& operator=(const InverseBlendGuard&)=delete;
+};
 void set_text_input(string text,Encoding encoding=default_font);//手动设置输入文本，会自动同步更新系统输入流与stage.input.content
 void start_text_input(string* content=nullptr);//将输入结果绑定至content指针，开始输入模式
 void clear_text_input();//清空绑定的文本与系统输入流
 void end_text_input(bool clear=false);//解绑content指针，结束输入。clear表示是否在解绑前清空文本
+#if !defined(__EMSCRIPTEN__)
 extern EGLNativeWindowType nativeWindow;
+#else
+// wasm 没有 EGL 扩展查询入口：返回空指针让 CompatBufferStorage 走 glBufferData 回退
+inline void* web_gl_get_proc_address(const char*){ return nullptr; }
+#define eglGetProcAddress web_gl_get_proc_address
+// WebGL2 只到 ES 3.0：没有 glBindVertexBuffer（ES3.1）。该路径在 wasm 上不会被执行，
+// 这里给出空实现避免链接失败。
+inline void web_glBindVertexBuffer(GLuint,GLuint,GLintptr,GLsizei){}
+#define glBindVertexBuffer web_glBindVertexBuffer
+#endif
 #ifdef __ANDROID__
 
 #include <android/asset_manager.h>
@@ -66,6 +90,29 @@ vector<string> listAssets(string dirName){
     return result;
 }
 
+#elif defined(__OHOS__)
+
+// HarmonyOS：assets/ 已整体搬运到 resources/rawfile/，通过 NativeResourceManager 读取。
+// 接口语义与 Android 侧 loadAsset / listAssets 保持一致，业务代码无需感知差异。
+#include "ohos/rawfile_asset.h"
+
+std::vector<uint8_t> loadAsset(const char* filename){
+    auto data=sms3d::RawFileAsset::Read(filename);
+    if(data.empty())
+        throw std::runtime_error(std::string("Failed to open rawfile: ")+filename);
+    return data;
+}
+
+std::string loadTextAsset(const char* filename){
+    return sms3d::RawFileAsset::ReadText(filename);
+}
+
+vector<string> listAssets(string dirName){
+    auto result=sms3d::RawFileAsset::List(dirName);
+    if(result.empty())throw runtime_error("Failed to open rawfile dir: "+dirName);
+    return result;
+}
+
 #endif
 /// <summary>
 /// 检查OpenGL ES资源的状态并在检测到失败时抛出异常。
@@ -98,8 +145,8 @@ void ErrorCheck(function<void(GLint,GLenum,GLint*)> Getiv,
 }
 
 string readShaderFile(const string& filename){
-#ifdef __ANDROID__
-    // 从 assets 加载
+#if defined(__ANDROID__) || defined(__OHOS__)
+    // 从 assets / rawfile 加载
     return loadTextAsset(("shaders/"+filename).c_str());
 #else
     ifstream file(fs::path("shaders")/fs::path(filename));
@@ -365,7 +412,7 @@ private:
             string Path=(fs::path("textures")/fs::path("block")/fs::path(to_str(i)+".png")).string();
 
             uint8_t* data;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__OHOS__)
             try{
                 vector<uint8_t> pngData=loadAsset(Path.c_str());
                 data=stbi_load_from_memory(pngData.data(),pngData.size(),
@@ -558,6 +605,11 @@ private:
     /// @note 先尝试带 GL_MAP_COHERENT_BIT 的映射，不支持时重做 glBufferStorage 去掉该位，
     ///       改为每帧写完显式 glFlushMappedBufferRange。失败分支会就地回收半成品资源。
     bool init_persistent_core(){
+#if defined(__EMSCRIPTEN__)
+        // WebGL2 只到 ES 3.0：没有 glBindVertexBuffer / glVertexAttribIFormat 等 3.1 入口，
+        // 该路径在 wasm 上不可用，直接返回失败让调用方回落 TriVBO。
+        return false;
+#else
         slot_bytes=FaceBufPolicy::kSlotMinBytes;// 初始 12MB，运行中按实测峰值扩容
         use_coherent=true;
         const GLsizeiptr alloc_bytes=GLsizeiptr(slot_bytes*FaceBufPolicy::kSlotCount);
@@ -599,6 +651,7 @@ private:
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER,0);
         return true;
+#endif
     }
 
     /// @brief 为 PersistentExt 路径创建 persistent mapped VBO 与 IPointer 版 VAO
@@ -977,6 +1030,29 @@ public:
     {
         // glEnable(GL_CULL_FACE);// 冗余：三个分支各自会设置完整的面剔除状态，保留以便回溯
         glUseProgram(program);  // 激活已链接的着色器程序
+
+        // 3D 通道不能继承 UI 绘制留下的全局 GL 状态：
+        // 输入光标等元素会临时使用 GL_ONE_MINUS_DST_COLOR 反色混合，
+        // 一旦某个 UI 路径异常/提前返回没恢复，下一帧方块在白色天空上会被混合成纯黑。
+        {
+#if defined(__OHOS__)
+            GLint blend_src=0,blend_dst=0;
+            glGetIntegerv(GL_BLEND_SRC_ALPHA,&blend_src);
+            glGetIntegerv(GL_BLEND_DST_ALPHA,&blend_dst);
+            if((blend_src!=GL_SRC_ALPHA||blend_dst!=GL_ONE_MINUS_SRC_ALPHA)){
+                static int blend_warned=0;
+                if(blend_warned<5){
+                    ++blend_warned;
+                    SMS3D_LOGI("repair leaked blend state src=%{public}d dst=%{public}d",
+                        blend_src,blend_dst);
+                }
+            }
+#endif
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(GL_TRUE);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        }
         // VAO 绑定已移入各绘制分支：Core 用 VAO_core，fallback 用 VAO
 
         mat4 mvp=MVP_matrix();//获取MVP矩阵
@@ -1000,7 +1076,7 @@ public:
         unordered_map<ivec2,bool> visible;
         size_t totalOpaque=0,totalCutout=0,totalTranslucent=0;
         {
-            lock_guard<mutex> lock(ChunksFaces.changing);
+            lock_guard<sms::mutex> lock(ChunksFaces.changing);
             for(const auto& chunk_coord:ChunksFaces.calculated){
                 if(!(visible[chunk_coord]=IsChunkVisible(chunk_coord,frustumPlanes)))continue;
                 auto it=ChunksFaces.faces.find(chunk_coord);
@@ -1021,7 +1097,7 @@ public:
         m_batchTranslucent.reserve(totalTranslucent);
 
         {//合并全部方块面
-            lock_guard<mutex> lock(ChunksFaces.changing);
+            lock_guard<sms::mutex> lock(ChunksFaces.changing);
 
             for(const auto& chunk_coord:ChunksFaces.calculated){
                 if(!(visible.contains(chunk_coord)?
@@ -1330,11 +1406,17 @@ private:
     deque<GlyphRequest> pending_requests;
     deque<GlyphResult> completed_glyphs;
     unordered_set<char32_t> in_flight;//已入队但尚未完成
-    mutex glyph_mutex;
-    mutable mutex known_mutex;   // 保护 loaded_characters / in_flight
-    condition_variable glyph_cv;
+    sms::mutex glyph_mutex;
+    mutable sms::mutex known_mutex;   // 保护 loaded_characters / in_flight
+    sms::condition_variable glyph_cv;
     atomic<bool> worker_stop{false};
-    vector<thread> workers;
+#if SMS_MULTI_THREAD
+    vector<thread> workers;//多线程版本的常驻字形线程
+#endif
+    // ============ 预加载字符表（多线程由 preload_loop 消费，单线程由 pump_preload 消费）============
+    u32string preload_chars;
+    size_t preload_index=0;
+    bool preload_loaded=false;//字符表是否已读取（只读一次）
 
     // 渲染单字形到 CPU 位图。
     // 纯函数：不修改类状态，可被任意线程调用（每个线程需独立 FT_Face）。
@@ -1420,6 +1502,7 @@ private:
         return true;
     }
 
+#if SMS_MULTI_THREAD
     // worker 线程主循环
     void worker_loop(){
         FT_Face local_face=nullptr;
@@ -1430,7 +1513,7 @@ private:
         while(!worker_stop.load()){
             char32_t cp;
             {
-                unique_lock<mutex> lock(glyph_mutex);
+                unique_lock<sms::mutex> lock(glyph_mutex);
                 glyph_cv.wait(lock,[&]{
                     return worker_stop.load()||!pending_requests.empty();
                 });
@@ -1445,7 +1528,7 @@ private:
             result.bitmap=render_glyph(local_face,cp);
 
             {
-                lock_guard<mutex> lock(glyph_mutex);
+                lock_guard<sms::mutex> lock(glyph_mutex);
                 completed_glyphs.push_back(std::move(result));
             }
         }
@@ -1453,63 +1536,22 @@ private:
     }
 
     void preload_loop(){
-        // ===== 线程内私有：读取 + 解析 preload_chars.txt =====
-        u32string preload_chars;
-        try{
-#ifdef __ANDROID__
-            auto data=loadAsset("preload_chars.txt");
-            string text(data.begin(),data.end());
-#else
-            ifstream fin(fs::path("preload_chars.txt"),ios::binary);
-            if(!fin)throw runtime_error("no file");
-            string text((istreambuf_iterator<char>(fin)),
-                istreambuf_iterator<char>());
-#endif
-            // 去除 UTF-8 BOM
-            if(text.size()>=3&&
-                static_cast<uint8_t>(text[0])==0xEF&&
-                static_cast<uint8_t>(text[1])==0xBB&&
-                static_cast<uint8_t>(text[2])==0xBF)
-                text.erase(0,3);
-            preload_chars=convert_encoding<u32string>(text,UTF_8,UTF_32);
-        }
-        catch(...){
-            return;// 文件缺失 / 解析失败：静默退出
-        }
-
-        // ===== 追加所有点位编号与名称 =====
-        // 等待 locations.init() 完成（信号量）。超时兜底：init() 抛异常或从未被调用时
-        // 避免 preload_loop 无限阻塞。
-        if(locations.ready.try_acquire_for(chrono::seconds(2))){
-            try{
-                for(const auto& loc:locations.get_src_set()){
-                    preload_chars+=convert_encoding<u32string>(loc.id,UTF_8,UTF_32);
-                    preload_chars+=convert_encoding<u32string>(loc.name,UTF_8,UTF_32);
-                }
-            }
-            catch(...){
-                // 读取失败时忽略，不影响后续预加载字符
-            }
-        }
-
-        if(preload_chars.empty())return;
-
-        // ===== 遍历预加载字符 =====
-        for(size_t idx=0; idx<preload_chars.size(); ++idx){
+        if(!load_preload_chars(true))return;
+        // 遍历预加载字符
+        while(preload_index<preload_chars.size()){
             if(worker_stop.load())break;
 
             // 队列非空时让路给实时请求
             {
-                unique_lock<mutex> lock(glyph_mutex);
+                unique_lock<sms::mutex> lock(glyph_mutex);
                 if(!pending_requests.empty()){
                     lock.unlock();
                     this_thread::sleep_for(chrono::milliseconds(20));
-                    --idx;   // 本次循环不推进，重试当前字符
-                    continue;
+                    continue;// 本次循环不推进，重试当前字符
                 }
             }
 
-            request_character(preload_chars[idx]);
+            request_character(preload_chars[preload_index++]);
             this_thread::sleep_for(chrono::milliseconds(10));
         }
     }
@@ -1528,16 +1570,101 @@ private:
         for(auto& t:workers)if(t.joinable())t.join();
         workers.clear();
     }
+#else
+    void start_workers(){}// 单线程版本没有常驻线程
+    void stop_workers(){}
 
+    /// <summary>
+    /// 单线程版本：由主线程每帧调用，渲染并集成队列中最多 max_glyphs 个字形。
+    /// 与 worker_loop 共用 render_glyph / harvest，只是把线程换成每帧时间片。
+    /// </summary>
+    void pump_glyphs(int max_glyphs){
+        if(!inited)return;
+        for(int n=0;n<max_glyphs;n++){
+            char32_t cp;
+            {
+                lock_guard<sms::mutex> lock(glyph_mutex);
+                if(pending_requests.empty())break;
+                cp=pending_requests.front().cp;
+                pending_requests.pop_front();
+            }
+            GlyphResult result;
+            result.cp=cp;
+            result.bitmap=render_glyph(face,cp);
+            completed_glyphs.push_back(std::move(result));
+        }
+        harvest();//集成到图集并标记脏矩形
+    }
 
+    /// <summary>
+    /// 单线程版本：由主线程每帧调用，把预加载表中的字符逐步放入队列。
+    /// </summary>
+    void pump_preload(int max_chars){
+        if(!preload_loaded)load_preload_chars(false);
+        for(int n=0;n<max_chars&&preload_index<preload_chars.size();n++)
+            request_character(preload_chars[preload_index++]);
+    }
+#endif
+
+    /// <summary>
+    /// 待预加载字符表：preload_chars.txt + 全部点位编号与名称。
+    /// 多线程版本在 preload_loop 中读取（允许等待点位表初始化），
+    /// 单线程版本在 pump_preload 中读取（绝不阻塞主线程）。
+    /// </summary>
+    /// <param name="wait_locations">点位表未就绪时是否等待（只有后台线程可以等待）</param>
+    /// <returns>字符表是否非空</returns>
+    bool load_preload_chars(bool wait_locations){
+        if(preload_loaded)return !preload_chars.empty();
+        preload_loaded=true;
+        try{
+#if defined(__ANDROID__) || defined(__OHOS__)
+            auto data=loadAsset("preload_chars.txt");
+            string text(data.begin(),data.end());
+#else
+            ifstream fin(fs::path("preload_chars.txt"),ios::binary);
+            if(!fin)throw runtime_error("no file");
+            string text((istreambuf_iterator<char>(fin)),
+                istreambuf_iterator<char>());
+#endif
+            // 去除 UTF-8 BOM
+            if(text.size()>=3&&
+                static_cast<uint8_t>(text[0])==0xEF&&
+                static_cast<uint8_t>(text[1])==0xBB&&
+                static_cast<uint8_t>(text[2])==0xBF)
+                text.erase(0,3);
+            preload_chars=convert_encoding<u32string>(text,UTF_8,UTF_32);
+        }
+        catch(...){
+            return false;// 文件缺失 / 解析失败：静默退出
+        }
+
+        // ===== 追加所有点位编号与名称 =====
+        // 多线程版本等待 locations.init() 完成；单线程版本只做非阻塞探测，
+        // 点位表尚未就绪时本轮先不加点位字符，不影响后续预加载。
+        const bool locations_ready=wait_locations
+            ?locations.ready.try_acquire_for(chrono::seconds(2))
+            :locations.ready.try_acquire();
+        if(locations_ready){
+            try{
+                for(const auto& loc:locations.get_src_set()){
+                    preload_chars+=convert_encoding<u32string>(loc.id,UTF_8,UTF_32);
+                    preload_chars+=convert_encoding<u32string>(loc.name,UTF_8,UTF_32);
+                }
+            }
+            catch(...){
+                // 读取失败时忽略，不影响后续预加载字符
+            }
+        }
+        return !preload_chars.empty();
+    }
     bool request_character(char32_t cp){// 入队请求（幂等）
         {
-            lock_guard<mutex> lock(known_mutex);
+            lock_guard<sms::mutex> lock(known_mutex);
             if(loaded_characters.count(cp)||in_flight.count(cp))return false;
             in_flight.insert(cp);
         }
         {
-            lock_guard<mutex> lock(glyph_mutex);
+            lock_guard<sms::mutex> lock(glyph_mutex);
             pending_requests.push_back({cp});
         }
         glyph_cv.notify_one();
@@ -1548,23 +1675,23 @@ private:
         if(!inited)return;
         deque<GlyphResult> local;
         {
-            lock_guard<mutex> lock(glyph_mutex);
+            lock_guard<sms::mutex> lock(glyph_mutex);
             local.swap(completed_glyphs);
         }
         for(auto& r:local){
             {
-                lock_guard<mutex> lock(known_mutex);
+                lock_guard<sms::mutex> lock(known_mutex);
                 in_flight.erase(r.cp);
             }
             if(!r.bitmap.success){
-                lock_guard<mutex> lock(known_mutex);
+                lock_guard<sms::mutex> lock(known_mutex);
                 loaded_characters.insert(r.cp);
                 CPUChar empty{};
                 CPUchars[r.cp]=empty;
                 continue;
             }
             if(!integrate_glyph(r.cp,r.bitmap)){
-                lock_guard<mutex> lock(known_mutex);
+                lock_guard<sms::mutex> lock(known_mutex);
                 loaded_characters.insert(r.cp);
             }
         }
@@ -1642,7 +1769,25 @@ private:
         dirty_max={0,0};
     }
 public:
-    void frame_begin(){ harvest(); }// 供 Draw() 每帧调用
+    void frame_begin(){// 供 Draw() 每帧调用
+        harvest();
+#if !SMS_MULTI_THREAD
+        // 单线程版本：把常驻 worker 线程的工作分摊到每帧
+        pump_glyphs(2);
+        pump_preload(1);
+#endif
+    }
+    /// <summary>
+    /// 是否走"先按估算宽度排版、随后异步补字形"的路径。
+    /// 多线程版本要求 worker 已启动；单线程版本由 frame_begin() 每帧补字形。
+    /// </summary>
+    bool async_glyphs() const {
+#if SMS_MULTI_THREAD
+        return !workers.empty();
+#else
+        return inited;
+#endif
+    }
     void debug(){
         printf("debug_sign 图集尺寸：%dx%d，已加载字符数：%zu\n",atlas_width,atlas_height,
             loaded_characters.size());
@@ -1661,7 +1806,7 @@ public:
     void init(){
         if(!inited){
             if(FT_Init_FreeType(&ft))throw runtime_error("无法初始化FreeType库");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__OHOS__)
             fontData=loadAsset("freetype/simhei.ttf");
 #else
             {
@@ -1759,7 +1904,7 @@ public:
             if(CPUchars.count(cp)){
                 sum_raw+=CPUchars[cp].advance;
             }
-            else if(immediate||workers.empty()){
+            else if(immediate||!async_glyphs()){
                 load_character(cp);
                 sum_raw+=CPUchars[cp].advance;
             }
@@ -1969,9 +2114,8 @@ public:
 void draw(Primitive type,const vector<vec3>& pos,const vec4& color={0,0,0,1}){
     if(type!=Primitive::lines_3D)throw invalid_argument("图元种类与参数列表不符");
     if(color.a==-1){ //如果alpha分量为-1，表示启用反色混合模式
-        glBlendFunc(GL_ONE_MINUS_DST_COLOR,GL_ZERO);
+        InverseBlendGuard blend_guard;
         l3r.render_3Dlines(pos,{1,1,1,1});
-        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     }
     else l3r.render_3Dlines(pos,color);
 }
@@ -2225,9 +2369,8 @@ void draw(Primitive type,const vector<ivec2>& pos,const vec4& color={0,0,0,1}){
         throw invalid_argument("图元种类与参数列表不符");
     }
     if(color.a==-1){ //如果alpha分量为-1，表示启用反色混合模式
-        glBlendFunc(GL_ONE_MINUS_DST_COLOR,GL_ZERO);
+        InverseBlendGuard blend_guard;
         func(pos,{1,1,1,1});
-        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     }
     else func(pos,color);
 }
@@ -2246,9 +2389,8 @@ draw(Primitive type,const vector<vec2>& pos,const vec4& color,const vec3& origin
     const vec3& up={0,1,0}){
     if(type!=Primitive::polygon_3D)throw invalid_argument("图元种类与参数列表不符");
     if(color.a==-1){ //如果alpha分量为-1，表示启用反色混合模式
-        glBlendFunc(GL_ONE_MINUS_DST_COLOR,GL_ZERO);
+        InverseBlendGuard blend_guard;
         pr.render_3Dpolygon(pos,{1,1,1,1},origin,normal,up);
-        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     }
     else pr.render_3Dpolygon(pos,color,origin,normal,up);
 }
@@ -2321,9 +2463,8 @@ public:
 void draw(Primitive type,ivec2 center,ivec2 dim,vec4 border_color={0,0,0,1},vec4 inside_color={0,0,0,0},int thickness=0){
     if(type!=Primitive::rectangle_2D)throw invalid_argument("图元种类与参数列表不符");
     if(border_color.a==-1){ //如果alpha分量为-1，表示启用反色混合模式
-        glBlendFunc(GL_ONE_MINUS_DST_COLOR,GL_ZERO);
+        InverseBlendGuard blend_guard;
         r2r.render_2D_rectangle(center,dim,{1,1,1,1},{1,1,1,1},thickness);
-        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     }
     else if(inside_color.a==0)
         l2r.render_2Dlines({{center.x-dim.x/2,center.y+dim.y/2},
@@ -2415,9 +2556,8 @@ void draw(Primitive type,ivec2 pos,ivec2 dim,int r,vec4 inside_color={1,1,1,1},
     vec4 border_color={0,0,0,1},int thickness=1){
     if(type!=Primitive::rounded_rectangle_2D)throw invalid_argument("图元种类与参数列表不符");
     if(inside_color.a==-1){ //如果alpha分量为-1，表示启用反色混合模式
-        glBlendFunc(GL_ONE_MINUS_DST_COLOR,GL_ZERO);
+        InverseBlendGuard blend_guard;
         rr2r.render_2Drounded_rectangle(pos,dim,r,{1,1,1,1},border_color,thickness);
-        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     }
     else rr2r.render_2Drounded_rectangle(pos,dim,r,inside_color,border_color,thickness);
 }
@@ -2752,7 +2892,7 @@ size_t set_image(fs::path p,size_t id=0){
     int w=0,h=0,ch=0;
     uint8_t* data=nullptr;
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__OHOS__)
     try{
         vector<uint8_t> png=loadAsset(full.string().c_str());
         data=stbi_load_from_memory(png.data(),(int)png.size(),&w,&h,&ch,4);
@@ -2799,6 +2939,12 @@ void draw(Primitive type,ivec2 pos,size_t id,
     ir.render_2D_image(pos,id,src_pos,src_dim,dst_dim,scale,mode);
 }
 
+/// <summary>
+/// Init() 完成后置真；在此之前（如窗口创建阶段触发的 WM_SIZE）Draw 直接跳过，
+/// 避免在没有 GL 上下文时绘制。
+/// </summary>
+inline bool g_draw_ready=false;
+
 void Init(){
     F3r.init();
     tr.init();
@@ -2814,7 +2960,7 @@ void Init(){
     // 启用混合以正确呈现带透明通道的文字纹理
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__OHOS__)
     // 触发条件：从未初始化过，或本地数据版本与当前程序版本不一致。
     // 用 != 而非 >：降级安装时同样重新同步，此时 asset 内数据与安装包一致，覆盖无害。
     // 不能复用 first_run 承载这个语义：SMS3Dmap.cpp 中仍靠它判断是否首次运行以决定日志输出。
@@ -2878,9 +3024,15 @@ void Init(){
     region_init.release(3);
     region_inited=true;
 #endif
+#if defined(__EMSCRIPTEN__)
+    // wasm：资源已由 JS 灌入内存文件系统，没有 assets 拷贝流程，这里直接放行区块计算
+    region_init.release(3);
+    region_inited=true;
+#endif
     locations.init();
     stage.world.message.close();
 
+    g_draw_ready=true;//初始化完成，允许绘制
 }
 
 
@@ -2974,7 +3126,9 @@ void draw_core(const ivec3& pos,const ivec3* next,int count=60){
 
 class ReNavigate{
 private:
-    mutex mtx;
+    sms::mutex mtx;
+    chrono::steady_clock::time_point last_plan=chrono::steady_clock::now()-chrono::seconds(1);
+    chrono::milliseconds interval=chrono::milliseconds(250);//重算最小间隔，算不出时指数退避
 
     // 对着既定路线检查玩家进度：
     // 0=在路线上（顺手推进 route_index）
@@ -2982,7 +3136,7 @@ private:
     // 2=明显偏航（需要重算）
     int check_progress(){
         const ivec3 cur=player.position;//ivec3(vec3) 自动 floor
-        lock_guard<shared_mutex> write(stage.world.protect_route);
+        lock_guard<sms::shared_mutex> write(stage.world.protect_route);
         auto&route=stage.world.route;
         if(route.empty())return 2;
         size_t&index=stage.world.route_index;
@@ -2998,7 +3152,7 @@ private:
             const int v=std::abs(route[i].y-cur.y);
             if(h<best_h||(h==best_h&&v<best_v)){best_h=h;best_v=v;best=i;}
         }
-        const int route_tolerance=1;//水平偏差在这么多格以内算“就在路线上”，推进进度
+        const int route_tolerance=1;//水平偏差在这么多格以内算"就在路线上"，推进进度
         const int replan_deviation=5;//水平偏差达到这么多格才重算路线
         if(best_h<=route_tolerance&&best_v<=1){//就在路线上：推进进度，画面不跳
             index=best;
@@ -3008,38 +3162,59 @@ private:
         return 2;
     }
 
-    void navigate(){
-        while(1){
-            unique_lock<mutex> lock(mtx);
-            cv.wait(lock,[]{return stage.world.navigating; });
-            auto last_plan=std::chrono::steady_clock::now()-std::chrono::seconds(1);
-            auto interval=std::chrono::milliseconds(250);//重算最小间隔，算不出时指数退避
-            while(stage.world.navigating){
-                std::this_thread::sleep_for(std::chrono::milliseconds(15));
-                if(!stage.world.navigating)break;
-                if(check_progress()!=2)continue;//还走在既定路线上，什么都不用做
-                if(std::chrono::steady_clock::now()-last_plan<interval)continue;
-                auto route=Navigation::NavigateTo(stage.world.destination);
-                last_plan=std::chrono::steady_clock::now();
-                if(route.empty()){//算不出来就保留原路线并放慢重试，避免路线忽然消失
-                    interval=std::min(interval*2,std::chrono::milliseconds(2000));
-                    continue;
-                }
-                interval=std::chrono::milliseconds(250);
-                {
-                    lock_guard<shared_mutex> write(stage.world.protect_route);
-                    stage.world.route=move(route);
-                    stage.world.route_index=0;
-                }
-            }
+    /// <summary>
+    /// 一次重算尝试：走原路线上或未到重算间隔时直接返回。
+    /// 多线程后台循环与单线程每帧推进共用本函数，判定逻辑完全一致。
+    /// </summary>
+    void plan_step(){
+        if(check_progress()!=2)return;//还走在既定路线上，什么都不用做
+        if(chrono::steady_clock::now()-last_plan<interval)return;
+        auto route=Navigation::NavigateTo(stage.world.destination);
+        last_plan=chrono::steady_clock::now();
+        if(route.empty()){//算不出来就保留原路线并放慢重试，避免路线忽然消失
+            interval=min(interval*2,chrono::milliseconds(2000));
+            return;
+        }
+        interval=chrono::milliseconds(250);
+        {
+            lock_guard<sms::shared_mutex> write(stage.world.protect_route);
+            stage.world.route=move(route);
+            stage.world.route_index=0;
         }
     }
 
+#if SMS_MULTI_THREAD
+    void navigate(){
+        while(1){
+            unique_lock<sms::mutex> lock(mtx);
+            cv.wait(lock,[]{return stage.world.navigating; });
+            last_plan=chrono::steady_clock::now()-chrono::seconds(1);
+            interval=chrono::milliseconds(250);
+            while(stage.world.navigating){
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                if(!stage.world.navigating)break;
+                plan_step();
+            }
+        }
+    }
+#endif
+
 public:
-    condition_variable cv;
+    sms::condition_variable cv;
 
     ReNavigate(){
+#if SMS_MULTI_THREAD
         thread(&ReNavigate::navigate,this).detach();
+#endif
+    }
+    /// <summary>
+    /// 单线程版本：由主线程每帧调用，按最小重算间隔推进一次寻路。
+    /// </summary>
+    void tick(){
+#if !SMS_MULTI_THREAD
+        if(!stage.world.navigating)return;
+        plan_step();
+#endif
     }
 }reNavigate;
 
@@ -3124,7 +3299,7 @@ private:
         bool on(string* text){return this->on()&&content==text;}
         string read()const{
             if(on()){
-                shared_lock<shared_mutex> lock(stage.input.protect);//外部写入可能不在同一线程（如Android端）
+                shared_lock<sms::shared_mutex> lock(stage.input.protect);//外部写入可能不在同一线程（如Android端）
                 return *content;
             }else return *content;
         }
@@ -3243,8 +3418,8 @@ public:
         pad=window_height/100;
 #if defined(_WIN32)&&!defined(mobile_debug)
         pad=max(pad,6);
-#elif defined(__ANDROID__)||defined(mobile_debug)
-        pad*=160.0/96;
+#elif defined(__ANDROID__)||defined(mobile_debug)||defined(__OHOS__)||defined(__EMSCRIPTEN__)
+        pad*=160.0/96;// 移动端（含微信小游戏）按 160dpi 基准放大 UI 间距
 #endif
         height=pad*3;
         for(auto& i:UI[stage.page])i->Draw();
@@ -3303,7 +3478,7 @@ public:
                 bool has_goal=false;
                 ivec3 goal{};
                 {
-                    shared_lock<shared_mutex> read(stage.world.protect_route);//路线可能被“取消导航”线程清空
+                    shared_lock<sms::shared_mutex> read(stage.world.protect_route);//路线可能被“取消导航”线程清空
                     if(!stage.world.route.empty()){ goal=stage.world.route.back(); has_goal=true; }
                 }
                 if(has_goal)
@@ -3350,7 +3525,7 @@ public:
             const ivec2 waist_r{int(base_x+dir_y*half_chord),int(base_y-dir_x*half_chord)};
             const ivec2 tip{int(mark_center.x+dir_x*tip_len),int(mark_center.y+dir_y*tip_len)};
             // 三点折线只连出两条腰，不封闭底边：避免与半透明圆点叠加后显得浑浊
-            draw(Primitive::lines_2D,{waist_l,tip,waist_r},vec4{0.0f,0.45f,1.0f,1.0f});
+            draw(Primitive::lines_2D,{waist_l,tip,waist_r},vec4{0.0f,0.45f,1.0f,-1.0f});
         });
 
         add_ui(Page::world,Empty{},[&](auto&){
@@ -3383,7 +3558,7 @@ public:
                 if(stage.world.navigating){
  				   size_t remain=0;
 				    {
-  				      shared_lock<shared_mutex> read(stage.world.protect_route);
+  				      shared_lock<sms::shared_mutex> read(stage.world.protect_route);
 				        remain=stage.world.route.size()>stage.world.route_index?stage.world.route.size()-stage.world.route_index:0;
   				  }
 				    information="剩余距离："+i_s(remain)+"m";
@@ -3455,7 +3630,7 @@ public:
                 data.dim.y,pad):false;
         },[&](Position&){
             {
-                lock_guard<shared_mutex> write(stage.world.protect_route);
+                lock_guard<sms::shared_mutex> write(stage.world.protect_route);
                 stage.world.navigating=0;
                 stage.world.route.clear();
             }
@@ -3716,7 +3891,7 @@ public:
                     stage.search.message.set("正在计算路径......");
                     renderFrame();
                     stage.world.navigating=true;
-                    lock_guard<shared_mutex> write(stage.world.protect_route);
+                    lock_guard<sms::shared_mutex> write(stage.world.protect_route);
                     stage.world.route=Navigation::NavigateTo(stage.world.destination);
                     stage.world.route_index=0;
                     stage.search.message.close();
@@ -3879,9 +4054,9 @@ public:
                     case 0:{//复制纯文本到剪切板
                         string text;
                         for(size_t i=0;i<locations.size();i++){
-                            text+=format("{} {} {} {} {}",
-                                locations[i].x,locations[i].y,locations[i].z,
-                                locations[i].id,locations[i].name);
+                            // OHOS libc++ 无 std::format，用显式拼接保持三端一致
+                            text+=i_s(locations[i].x)+" "+i_s(locations[i].y)+" "+i_s(locations[i].z)
+                                +" "+locations[i].id+" "+locations[i].name;
                             if(i<locations.size()-1)text+='\n';
                         }
                         copyTextToClipboard(text,UTF_8);
@@ -3911,6 +4086,11 @@ public:
                             stage.settings.message.set_consistent_time(1);
                         }
                         else stage.settings.message.set("分享失败","错误",{Config::error,Config::confirm});
+                        break;
+                    }
+#elif defined(__OHOS__)
+                    case 1:{//分享：系统能力下一阶段接入
+                        stage.settings.message.set("鸿蒙版本暂未接入分享功能","提示",{Config::confirm});
                         break;
                     }
 #endif
@@ -3995,8 +4175,9 @@ public:
                             read_files(locations_stream,avail);
                         }
 #endif
-                        if(locations_stream.rdbuf()->view().empty())locations_stream<<getTextFromClipboard();//尝试从剪切板读取文本
-                        if(locations_stream.rdbuf()->view().empty()){
+                        // 不使用 stringbuf::view()（C++23，OHOS libc++ 未提供），改用 str() 判空
+                        if(locations_stream.str().empty())locations_stream<<getTextFromClipboard();//尝试从剪切板读取文本
+                        if(locations_stream.str().empty()){
                             stage.settings.message.set("剪切板为空","！",{Config::error,Config::confirm});
                             selecting=0;break;
                         }
@@ -4018,6 +4199,10 @@ public:
 #elif defined(__ANDROID__)
                         importFile();
                         selecting=2;break;
+#elif defined(__OHOS__)
+                        // 文件选择器下一阶段接入（@ohos.file.picker）；先给出提示并退出选择态，避免界面卡住。
+                        stage.settings.message.set("鸿蒙版本暂未接入文件导入","提示",{Config::confirm});
+                        selecting=0;break;
 #endif
                     }
                     }
@@ -4408,7 +4593,8 @@ void mouse_control(){
     ivec2 delta;
     for(auto& i:player.ms){
         if(i.second.pressing){
-#if defined(mobile_debug)||defined(__ANDROID__)
+#if defined(mobile_debug)||defined(__ANDROID__)||defined(__OHOS__)||defined(__EMSCRIPTEN__)
+            // 手指在虚拟摇杆上时只驱动移动，不参与视角旋转（与 Android 行为一致）
             if(slip_UI.in(i.second.last_pos))continue;
 #endif
             if(!moving.contains(i.first)){//按下的第一帧
@@ -4507,9 +4693,22 @@ static double GetCurrentSkyBrightness(double latitude=22.5688,double longitude=1
 }
 
 /// <summary>
+/// 单线程模式下的"后台任务泵"：每帧给面合并 / 寻路 / 存档各留一点时间片。
+/// 多线程模式下这些工作由各自的后台线程完成，本函数为空。
+/// </summary>
+inline void frame_background_tasks(){
+#if !SMS_MULTI_THREAD
+    ChunksFaces.tick(3.0);//面合并：每帧最多占用 3ms
+    reNavigate.tick();    //寻路：按最小重算间隔推进一次
+    chunks.frame_tick();  //存档：每满一秒落盘一个区块
+#endif
+}
+
+/// <summary>
 /// 绘制一帧
 /// </summary>
 void Draw(bool interact=true){
+    if(!g_draw_ready)return;//尚未完成 Init()，跳过绘制
     try{
 		static vec3 sky_color=vec3(0.941,1,1)*(stage.settings.sky_follow_time?GetCurrentSkyBrightness():1.0);//极浅天蓝色
         //计时，每隔1秒
@@ -4524,6 +4723,8 @@ void Draw(bool interact=true){
         }
 
         tr.frame_begin();//每帧开始集成异步完成的字形
+        // 单线程版本：把后台线程的工作按帧分摊到主线程（多线程版本为空操作）
+        frame_background_tasks();
         if(stage.page==Page::world)
             glClearColor(sky_color.x,sky_color.y,sky_color.z,1);  // 设置清屏颜色为极浅天蓝色|城市常见：(0.839f,0.882f,0.914f,1.0f)
         else glClearColor(1.0f,1.0f,1.0f,1.0f);
@@ -4544,6 +4745,15 @@ void Draw(bool interact=true){
             slip_UI.interact();
         }
         if(stage.page==Page::world){
+            {//兜底：页面切换或文本输入打开时释放移动键，避免按键状态滞留导致回到主页面后自行移动
+                static Page last_page=stage.page;
+                static bool last_input=false;
+                if(stage.page!=last_page||stage.input.on!=last_input){
+                    player.w_pressing=player.a_pressing=player.s_pressing=player.d_pressing=0;
+                    player.space_pressing=0; player.shift_pressing=0;
+                    last_page=stage.page; last_input=stage.input.on;
+                }
+            }
             if(interact)control();//处理输入控制玩家移动
             if(player.y<-100){
                 command_compliter("/kill");
@@ -4557,7 +4767,7 @@ void Draw(bool interact=true){
                 glDepthMask(GL_FALSE);
                 static int Count=0;
                 int count=0;
-                shared_lock<shared_mutex> read(stage.world.protect_route);
+                shared_lock<sms::shared_mutex> read(stage.world.protect_route);
 				// 只绘制还没走过的那一段：路线本身不再随每一步移动而重算，画面因此稳定
 				const size_t route_begin=stage.world.route.empty()?size_t(0):std::min(stage.world.route_index,stage.world.route.size()-1);
 				for(size_t i=route_begin;i<stage.world.route.size();++i){

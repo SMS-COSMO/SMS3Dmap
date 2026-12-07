@@ -1,11 +1,20 @@
 //#define mobile_debug
 //#define NO_RENDER
+// 单线程移植开关（如微信小游戏）：定义后互斥锁退化为空实现，
+// 面合并 / 字形加载 / 寻路 / 存档改由主线程按帧推进，/fill 等后台任务就地执行。
+// 详见 concurrency.h。
+//#define SMS_NO_THREADS
 #include<cstdlib>
 #include<stdexcept>
 #include"renderAPI.h"
+#if defined(__OHOS__)
+#include"ohos_legacy.h"
+#endif
 #include<iostream>
 //#include"test.h"
 using namespace std;
+#if !defined(__EMSCRIPTEN__)
+// EGL 相关全局状态（wasm 不使用：上下文由 JS 画布创建）
 EGLDisplay display=EGL_NO_DISPLAY;
 EGLSurface surface=EGL_NO_SURFACE;
 EGLContext context=EGL_NO_CONTEXT;
@@ -39,6 +48,8 @@ static const EGLint surface_attribs[]={
 /// <summary>eglGetPlatformDisplayEXT 的函数指针类型（EGL_EXT_platform_base），调用约定与 EGL 保持一致</summary>
 typedef EGLDisplay (EGLAPIENTRY *PFN_getPlatformDisplayEXT)(EGLenum,void*,const EGLint*);
 #endif
+#endif
+
 struct General_Processor{
     void first_click(ivec2 pos=player.ms[0].this_pos){//鼠标左键/第一根手指按下
         if(stage.error.wait()){
@@ -55,7 +66,7 @@ struct General_Processor{
 #ifdef _WIN32//挖掘鼠标指向的方块
             auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,0,0);
             if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
-#elif defined(__ANDROID__)//将鼠标指向的方块设置为方块
+#elif defined(__ANDROID__)||defined(__OHOS__)//将鼠标指向的方块设置为方块
             auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,1,0);
             if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
 #endif
@@ -83,12 +94,14 @@ struct General_Processor{
 #ifdef _WIN32//将鼠标指向的方块设置为方块
         auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,1,0);
         if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
-#elif defined(__ANDROID__)// 挖掘鼠标指向的方块
+#elif defined(__ANDROID__)||defined(__OHOS__)// 挖掘鼠标指向的方块
         auto block_pos=point_block(player.position+vec3{0,sight_height,0},player.direction,0,0);
         if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
 #endif
     }
 }gp;
+#if !defined(__EMSCRIPTEN__)
+// EGL 初始化工具（桌面/Android/OHOS 使用；wasm 由 JS 侧直接建 WebGL2 上下文）
 /// <summary>
 /// 取得并初始化一个可用的 EGLDisplay
 /// </summary>
@@ -229,6 +242,10 @@ bool EGL_init(EGLNativeWindowType nativeWindow,EGLNativeDisplayType nativeDispla
     const Candidate candidates[]={
         {false,versions_32_31,2},//不指定引擎，直接尝试 3.2 → 3.1
     };
+#elif defined(__OHOS__)
+    const Candidate candidates[]={
+        {false,versions_32_31,2},//OHOS：XComponent 提供窗口，直接尝试 3.2 → 3.1
+    };
 #else
     const Candidate candidates[]={
         {false,versions_31,1},
@@ -280,6 +297,8 @@ void EGL_destroy() {
     surface=EGL_NO_SURFACE;
     context=EGL_NO_CONTEXT;
 }
+#endif // !__EMSCRIPTEN__
+
 #ifdef _WIN32
 #include <Windows.h>
 #include "IME_inputer.h"
@@ -321,7 +340,7 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
     IME.processMessage(msg,wParam,lParam);
     if(IME.isActive()) {
         string* content=stage.input.content;
-		lock_guard<shared_mutex> lock(stage.input.protect);
+		lock_guard<sms::shared_mutex> lock(stage.input.protect);
         *content=IME.getFinalText();stage.input.cursor=IME.cursor;
         switch(msg) {
         case WM_KEYDOWN:
@@ -367,8 +386,11 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
         window_width=LOWORD(lParam);
         window_height=HIWORD(lParam);
         aspect=float(window_width)/window_height;
-        /*Draw();
-        eglSwapBuffers(display,surface);*/
+        //窗口尺寸改变后立即重绘（Init() 之前收到的 WM_SIZE 由 Draw 内部的就绪标志跳过）
+        if(g_draw_ready){
+            Draw();
+            eglSwapBuffers(display,surface);
+        }
         return 0;
     case WM_ERASEBKGND:
         return TRUE;  // 不擦除背景，由 OpenGL 完全覆盖
@@ -403,7 +425,8 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
         return 0;//吞掉，避免 DefWindowProc 再做默认滚动处理
     }
     case WM_KEYDOWN:
-        if(stage.page==Page::world&&stage.input.on)return 0;
+        // 只在主页面、且未打开文本输入时驱动角色（与 KEYUP 对称，避免状态泄漏）
+        if(stage.page!=Page::world||stage.input.on)return 0;
         // wParam 包含按下的虚拟键码
         switch(wParam) {
         case 'W':case 'w':player.w_pressing=true; break;
@@ -419,18 +442,19 @@ LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wParam,LPARAM lParam) {
         return 0;
 
     case WM_KEYUP:
-        if(stage.page!=Page::world||stage.input.on)return 0;
+        // 与 KEYDOWN 使用同一个门槛：否则在搜索/设置页按下的键，其 KEYUP 会被吞掉，
+        // 按键状态永久滞留（典型现象：在搜索页点一下 Shift，回到主页面后人物持续下坠）
+        if(stage.page==Page::world&&stage.input.on)return 0;
         // wParam 包含释放的虚拟键码
         switch(wParam) {
         case 'W':case 'w':player.w_pressing=false; break;
         case 'A':case 'a':player.a_pressing=false; break;
         case 'S':case 's':player.s_pressing=false; break;
         case 'D':case 'd':player.d_pressing=false; break;
-        case VK_OEM_2/*主键盘'/'*/:case VK_DIVIDE/*小键盘'/'*/:{
-            stage.world.chat_text.write("/");
-			[[fallthrough]];
-        }
+        case VK_OEM_2/*主键盘'/'*/:case VK_DIVIDE/*小键盘'/'*/:
         case 'T':case 't':{
+            if(stage.page!=Page::world)return 0;//只在主页面打开聊天框
+            if(wParam==VK_OEM_2||wParam==VK_DIVIDE)stage.world.chat_text.write("/");
 			start_text_input(stage.world.chat_text.get());
             break;
         }
@@ -589,6 +613,386 @@ int main(){
 #endif
     }
 }
+#elif defined(__OHOS__)
+
+// ===================== HarmonyOS 入口 =====================
+// XComponent 的 surface 生命周期由 cpp/ohos/xcomponent_bridge.cpp 驱动：
+//   Start() -> 本文件渲染线程（EGL_init + player.init + Init + 主循环）
+//   OnTouch() -> 触摸队列 -> 每帧在渲染线程上消费（避免与渲染并发访问 player.ms）
+//   Stop() -> 退出主循环并销毁 EGL
+namespace {
+
+std::atomic<bool> g_ohos_stop{false};
+std::atomic<bool> g_ohos_active{true};
+std::atomic<bool> g_ohos_ready{false};
+std::atomic<int> g_ohos_width{0};
+std::atomic<int> g_ohos_height{0};
+std::thread g_ohos_thread;
+sms::mutex g_ohos_touch_mutex;
+
+struct PendingTouch {
+    int32_t action=0;
+    int32_t changed=0;
+    vector<sms3d::legacy::TouchPoint> points;
+};
+vector<PendingTouch> g_ohos_touches;
+
+// ---- 文字输入状态 ----
+// ArkTS 侧的隐身 TextInput 与 native 之间通过「轮询状态 + 队列回写」协作：
+// 所有对 stage.input 的修改都回到渲染线程执行，避免与绘制并发读写。
+std::atomic<bool> g_text_active{false};
+// native 侧主动改动输入文本（开始/清空/结束）时递增，ArkTS 据此重置隐身输入框，
+// 避免输入框里残留上一次输入的内容再次被回传。
+std::atomic<uint32_t> g_text_revision{0};
+// 用户点击输入框要求重新拉起软键盘时递增（软键盘被手动收起后仍可再次点开）。
+std::atomic<uint32_t> g_keyboard_request{0};
+sms::mutex g_text_mutex;
+std::string g_text_mirror;
+std::atomic<int32_t> g_text_cursor{0};
+
+enum class TextOpType {
+    SetText,
+    Submit,
+    Cancel,
+};
+struct PendingTextOp {
+    TextOpType type;
+    std::string text;
+};
+sms::mutex g_text_op_mutex;
+vector<PendingTextOp> g_text_ops;
+
+bool g_initialized=false;
+bool g_animating=false;
+
+ivec2 ToInternal(float screenX,float screenY) {
+    return ivec2((int)(screenX-window_width/2.0f),
+        (int)(window_height/2.0f-screenY));
+}
+
+void ApplyTouch(const PendingTouch& touch) {
+    if(touch.points.empty())return;
+    int changed=touch.changed;
+    if(changed<0||changed>=int(touch.points.size()))changed=0;
+    const auto& point=touch.points[changed];
+    switch(touch.action) {
+    case sms3d::legacy::kTouchDown: {
+        const ivec2 pos=ToInternal(point.x,point.y);
+        player.ms[point.id]={true,chrono::steady_clock::now(),pos,pos};
+        break;
+    }
+    case sms3d::legacy::kTouchMove:
+        for(const auto& p:touch.points) {
+            auto it=player.ms.find(p.id);
+            if(it!=player.ms.end())it->second.this_pos=ToInternal(p.x,p.y);
+        }
+        break;
+    case sms3d::legacy::kTouchUp: {
+        auto it=player.ms.find(point.id);
+        if(it==player.ms.end())return;
+        const auto end=chrono::steady_clock::now();
+        const auto duration=chrono::duration<double>(end-it->second.downTime).count();
+        // 与 Android 端一致：短按触发 left click，长按触发 right click
+        if(it->second.this_pos==it->second.last_pos) {
+            if(duration<0.3)gp.first_click(it->second.this_pos);
+            else gp.second_click();
+        }
+        it->second.pressing=false;
+        break;
+    }
+    case sms3d::legacy::kTouchCancel:
+        player.ms.clear();
+        player.ms[0]={};
+        player.ms[1]={};
+        break;
+    default:
+        break;
+    }
+}
+
+void ApplyPendingTouches() {
+    vector<PendingTouch> batch;
+    {
+        lock_guard<sms::mutex> lock(g_ohos_touch_mutex);
+        batch.swap(g_ohos_touches);
+    }
+    for(const auto& touch:batch)ApplyTouch(touch);
+}
+
+size_t Utf8ToCodepointCount(const string& text) {
+    try {
+        return convert_encoding<u32string>(text,UTF_8,UTF_32).size();
+    }
+    catch(...) {
+        return text.size();
+    }
+}
+
+void RefreshTextMirror() {
+    lock_guard<sms::mutex> lock(g_text_mutex);
+    g_text_mirror=stage.input.read();
+    g_text_cursor.store(static_cast<int32_t>(stage.input.cursor.load()));
+}
+
+void ApplyPendingText() {
+    vector<PendingTextOp> ops;
+    {
+        lock_guard<sms::mutex> lock(g_text_op_mutex);
+        ops.swap(g_text_ops);
+    }
+    for(const auto& op:ops) {
+        if(!stage.input.on.load())continue;
+        switch(op.type) {
+        case TextOpType::SetText:
+            if(stage.input.content==nullptr)break;
+            stage.input.write(op.text);
+            stage.input.cursor=Utf8ToCodepointCount(op.text);
+            break;
+        case TextOpType::Submit: {
+            string text=stage.input.read();
+            // 去掉输入法可能附带的换行，保持与 Android onTextInputCallback 的提交语义一致
+            while(!text.empty()&&(text.back()=='\n'||text.back()=='\r'))text.pop_back();
+            if(stage.page==Page::world) {
+                try{ command_compliter(text); }
+                catch(const exception& e) {
+                    stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error});
+                }
+            }
+            end_text_input(stage.page==Page::world);
+            break;
+        }
+        case TextOpType::Cancel:
+            end_text_input(true);
+            break;
+        }
+        if(stage.input.on.load())RefreshTextMirror();
+    }
+}
+
+void RenderLoop(void* window,int width,int height) {
+    g_ohos_width.store(width);
+    g_ohos_height.store(height);
+    try {
+        Log("HarmonyOS: 渲染线程启动");
+        // 先读存档（player.init 内部会读取 first_run），再初始化 EGL
+        player.init();
+
+        if(!EGL_init(reinterpret_cast<EGLNativeWindowType>(window),EGL_DEFAULT_DISPLAY)) {
+            Error("HarmonyOS: EGL 初始化失败");
+            EGL_destroy();
+            return;
+        }
+        g_initialized=true;
+
+        window_width=width;
+        window_height=height;
+        aspect=float(window_width)/window_height;
+        glViewport(0,0,window_width,window_height);
+
+        player.vy=0;
+        if(!fs::exists(ePath("player_data.json")))
+            player.position=world_spawn;
+
+        Init();
+        g_animating=true;
+        g_ohos_ready.store(true);
+        Log("HarmonyOS: 初始化完成，进入主循环");
+
+        while(!g_ohos_stop.load()) {
+            ApplyPendingText();
+            ApplyPendingTouches();
+            if(!g_ohos_active.load()) {
+                this_thread::sleep_for(chrono::milliseconds(30));
+                continue;
+            }
+            renderFrame(true);
+            // 请求 vsync 的 swap 可能已经限速；保留少量休眠避免空转占满 CPU
+            this_thread::sleep_for(chrono::milliseconds(8));
+        }
+    }
+    catch(const exception& e) {
+        Error("HarmonyOS 渲染线程异常: "+string(e.what()));
+    }
+    catch(...) {
+        Error("HarmonyOS 渲染线程发生未知异常");
+    }
+
+    if(g_initialized) {
+        EGL_destroy();
+        g_initialized=false;
+    }
+    g_animating=false;
+    g_ohos_ready.store(false);
+    Log("HarmonyOS: 渲染线程结束");
+}
+
+} // namespace
+
+// ---- 文本输入：native 负责绘制，ArkTS 隐身 TextInput 负责系统输入法 ----
+void set_text_input(string text,Encoding encoding) {
+    if(stage.input.content==nullptr)return;
+    text=convert_encoding(text,encoding,UTF_8);
+    stage.input.write(text);
+    stage.input.cursor=Utf8ToCodepointCount(text);
+    RefreshTextMirror();
+    g_text_revision.fetch_add(1);
+}
+void start_text_input(string*content) {
+    const bool wasActive=stage.input.on.load();
+    const bool rebind=content!=nullptr;
+    if(rebind) {
+        stage.input.content=content;
+        set_text_input(*content,UTF_8);
+    }
+    else if(stage.input.content==nullptr)throw runtime_error("错误：在未绑定输入文本时尝试开始输入");
+    stage.input.on=true;
+    g_text_active.store(true);
+    // 输入过程中重复点击输入框（content==nullptr）只重开键盘，不重设文本，
+    // 否则可能把刚键入、尚未同步到 mirror 的内容回退掉。
+    if(!wasActive||rebind) {
+        RefreshTextMirror();
+        g_text_revision.fetch_add(1);
+    }
+    // 无论首次进入还是键盘被收起后再次点击输入框，都请求 ArkTS 重新聚焦并拉起输入法
+    g_keyboard_request.fetch_add(1);
+    SMS3D_LOGI("text input started");
+}
+void clear_text_input() {
+    stage.input.write("");
+    stage.input.cursor=0;
+    RefreshTextMirror();
+    // 通知 ArkTS 清空系统输入框/输入法组合区，否则下次输入会把旧文本带回来
+    g_text_revision.fetch_add(1);
+}
+void end_text_input(bool clear) {
+    if(clear)clear_text_input();
+    stage.input.on=false;
+    stage.input.content=nullptr;
+    stage.input.cursor=0;
+    g_text_active.store(false);
+    RefreshTextMirror();
+    // 无论是否 clear，结束输入时都让 ArkTS 复位输入框
+    g_text_revision.fetch_add(1);
+    SMS3D_LOGI("text input ended");
+}
+
+// ---- 渲染一帧 ----
+void renderFrame(bool interact) {
+    const int width=g_ohos_width.load();
+    const int height=g_ohos_height.load();
+    if(width<=0||height<=0)return;
+    window_width=width;
+    window_height=height;
+    aspect=float(width)/height;
+    Draw(interact);
+    eglSwapBuffers(display,surface);
+}
+
+namespace sms3d::legacy {
+
+void SetPaths(const char* filesDir,const char* cacheDir) {
+    g_path=filesDir?filesDir:"";
+    // 存档 / 点位 / 日志均放在 filesDir，保证应用重启后仍然存在
+    g_epath=filesDir?filesDir:"";
+    (void)cacheDir;
+    SMS3D_LOGI("legacy paths: files=%{public}s",g_path.c_str());
+}
+
+void Start(void* window,int width,int height) {
+    Stop();
+    g_ohos_stop.store(false);
+    g_ohos_active.store(true);
+    g_ohos_ready.store(false);
+    g_ohos_width.store(width);
+    g_ohos_height.store(height);
+    g_ohos_thread=std::thread(RenderLoop,window,width,height);
+}
+
+void Stop() {
+    g_ohos_stop.store(true);
+    if(g_ohos_thread.joinable())g_ohos_thread.join();
+}
+
+void SetActive(bool active) {
+    g_ohos_active.store(active);
+}
+
+void SetSize(int width,int height) {
+    g_ohos_width.store(width);
+    g_ohos_height.store(height);
+}
+
+void OnTouch(int32_t action,int32_t changedIndex,const TouchPoint* points,int32_t count) {
+    if(points==nullptr||count<=0)return;
+    // 初始化完成之前的触摸没有意义（此时 UI 尚未建立），直接丢弃，避免主循环启动后误触。
+    if(!g_ohos_ready.load())return;
+    PendingTouch touch;
+    touch.action=action;
+    touch.changed=changedIndex;
+    touch.points.assign(points,points+count);
+    lock_guard<sms::mutex> lock(g_ohos_touch_mutex);
+    // 渲染线程初始化期间可能积压事件，限制队列长度防止无限增长
+    if(g_ohos_touches.size()>64)g_ohos_touches.erase(g_ohos_touches.begin());
+    g_ohos_touches.push_back(std::move(touch));
+}
+
+bool IsRunning() {
+    return g_ohos_thread.joinable()&&!g_ohos_stop.load();
+}
+
+void SetKeyboardHeight(int32_t height) {
+    stage.keyboardHeight.store(height);
+}
+
+int32_t KeyboardHeight() {
+    return stage.keyboardHeight.load();
+}
+
+bool TextInputActive() {
+    return g_text_active.load();
+}
+
+uint32_t TextInputRevision() {
+    return g_text_revision.load();
+}
+
+uint32_t TextInputKeyboardRequest() {
+    return g_keyboard_request.load();
+}
+
+std::string TextInputGetText() {
+    lock_guard<sms::mutex> lock(g_text_mutex);
+    return g_text_mirror;
+}
+
+int32_t TextInputGetCursor() {
+    return g_text_cursor.load();
+}
+
+void TextInputUpdate(const char* utf8Text) {
+    if(!g_text_active.load())return;
+    PendingTextOp op{TextOpType::SetText,utf8Text?utf8Text:""};
+    lock_guard<sms::mutex> lock(g_text_op_mutex);
+    if(g_text_ops.size()>32)g_text_ops.erase(g_text_ops.begin());
+    g_text_ops.push_back(std::move(op));
+}
+
+void TextInputSubmit() {
+    if(!g_text_active.load())return;
+    PendingTextOp op{TextOpType::Submit,{}};
+    lock_guard<sms::mutex> lock(g_text_op_mutex);
+    g_text_ops.push_back(std::move(op));
+}
+
+void TextInputCancel() {
+    if(!g_text_active.load())return;
+    PendingTextOp op{TextOpType::Cancel,{}};
+    lock_guard<sms::mutex> lock(g_text_op_mutex);
+    g_text_ops.push_back(std::move(op));
+}
+
+} // namespace sms3d::legacy
+
 #elif defined(__ANDROID__)
 
 AAssetManager* g_assetManager=nullptr;
@@ -774,7 +1178,7 @@ static void onAppCmd(struct android_app* app,int32_t cmd) {
                 if(!fs::exists(ePath("player_data.json")))
                     player.position=world_spawn;
                 Init();
-                g_animating=true;
+                        g_animating=true;
             }
             break;
 
@@ -961,6 +1365,200 @@ void android_main(struct android_app* app) {
     catch(...) {
         Error("android_main中发生未知错误");
     }
+}
+
+#elif defined(__EMSCRIPTEN__)
+
+// ===================== 微信小游戏入口（Emscripten / WebAssembly） =====================
+// 画布、事件、文件系统均由 JS 侧（game.js / js/*.js）准备：
+//   JS 创建 wx.createCanvas() 并挂到 Module.canvas；
+//   触摸事件通过 web_touch() 送入；软键盘文本通过 web_text_input/submit/cancel 送入。
+#include <emscripten.h>
+#include <emscripten/html5.h>
+
+namespace {
+
+EMSCRIPTEN_WEBGL_CONTEXT_HANDLE g_ctx=0;
+bool g_initialized=false;
+
+ivec2 WebToInternal(float screenX,float screenY){
+    return ivec2((int)(screenX-window_width/2.0f),
+        (int)(window_height/2.0f-screenY));
+}
+
+void WebApplyTouch(int action,int id,float x,float y){
+    const ivec2 pos=WebToInternal(x,y);
+    switch(action){
+    case 0://按下
+        player.ms[id]={true,chrono::steady_clock::now(),pos,pos};
+        break;
+    case 1://移动
+    {
+        auto it=player.ms.find(id);
+        if(it!=player.ms.end())it->second.this_pos=pos;
+        break;
+    }
+    case 2://抬起：短按=左键，长按=右键（与 Android 端一致）
+    {
+        auto it=player.ms.find(id);
+        if(it==player.ms.end())break;
+        const auto end=chrono::steady_clock::now();
+        const double duration=chrono::duration<double>(end-it->second.downTime).count();
+        if(it->second.this_pos==it->second.last_pos){
+            if(duration<0.3)gp.first_click(it->second.this_pos);
+            else gp.second_click();
+        }
+        it->second.pressing=false;
+        break;
+    }
+    default://取消
+        player.ms.clear();
+        player.ms[0]={};
+        player.ms[1]={};
+        break;
+    }
+}
+
+} // namespace
+
+// ---- 文本输入：小游戏没有系统输入框，由 JS 调 wx.showKeyboard 收集后回灌 ----
+void set_text_input(string text,Encoding encoding){
+    if(stage.input.content==nullptr)return;
+    text=convert_encoding(text,encoding,UTF_8);
+    stage.input.write(text);
+    stage.input.cursor=convert_encoding<u32string>(text,UTF_8,UTF_32).size();
+}
+void start_text_input(string*content){
+    if(content){
+        stage.input.content=content;
+        set_text_input(*content,UTF_8);
+    }
+    else if(stage.input.content==nullptr)throw runtime_error("错误：在未绑定输入文本时尝试开始输入");
+    stage.input.on=true;
+    EM_ASM({ if(Module.wxShowKeyboard)Module.wxShowKeyboard(); });
+}
+void clear_text_input(){
+    stage.input.write("");
+    stage.input.cursor=0;
+}
+void end_text_input(bool clear){
+    if(clear)clear_text_input();
+    stage.input.on=false;
+    stage.input.content=nullptr;
+    EM_ASM({ if(Module.wxHideKeyboard)Module.wxHideKeyboard(); });
+}
+
+// ---- 供 JS 调用的导出接口 ----
+extern "C" EMSCRIPTEN_KEEPALIVE void web_touch(int action,int id,float x,float y){
+    static int dbg_calls=0;
+    if(dbg_calls<8){
+        ++dbg_calls;
+        printf("[web] touch action=%d id=%d x=%.0f y=%.0f (size %dx%d)\n",action,id,x,y,window_width,window_height);
+    }
+    try{ WebApplyTouch(action,id,x,y); }
+    catch(const exception& e){ Error("web_touch: "+string(e.what())); }
+}
+extern "C" EMSCRIPTEN_KEEPALIVE void web_text_input(const char* utf8){
+    if(!stage.input.on)return;
+    try{ set_text_input(utf8?utf8:"",UTF_8); }
+    catch(const exception& e){ Error("web_text_input: "+string(e.what())); }
+}
+extern "C" EMSCRIPTEN_KEEPALIVE const char* web_get_text(){
+    static string buffer;
+    buffer=stage.input.read();
+    return buffer.c_str();
+}
+extern "C" EMSCRIPTEN_KEEPALIVE void web_text_submit(){
+    if(!stage.input.on)return;
+    string text=stage.input.read();
+    while(!text.empty()&&(text.back()=='\n'||text.back()=='\r'))text.pop_back();
+    try{
+        if(stage.page==Page::world)command_compliter(text);
+    }
+    catch(const exception& e){
+        stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error});
+    }
+    end_text_input(stage.page==Page::world);
+}
+extern "C" EMSCRIPTEN_KEEPALIVE void web_text_cancel(){
+    end_text_input(true);
+}
+extern "C" EMSCRIPTEN_KEEPALIVE const char* web_debug_state(){
+    static string buffer;
+    size_t total=0;
+    for(const auto& [k,v]:ChunksFaces.faces)
+        total+=v[0].size()+v[1].size()+v[2].size();
+    buffer="chunks="+i_s((int)ChunksFaces.calculated.size())
+        +" faces="+i_s((int)total)
+        +" player=("+f_s(player.position.x,1)+","+f_s(player.position.y,1)+","+f_s(player.position.z,1)+")"
+        +" dir=("+f_s(player.direction.x,2)+","+f_s(player.direction.y,2)+","+f_s(player.direction.z,2)+")"
+        +" view="+i_s(view_distance)
+        +" size="+i_s(window_width)+"x"+i_s(window_height);
+    return buffer.c_str();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void web_resize(int w,int h){
+    if(w<=0||h<=0)return;
+    window_width=w; window_height=h; aspect=float(w)/h;
+    if(g_initialized)glViewport(0,0,w,h);
+}
+
+// ---- 渲染一帧 ----
+void renderFrame(bool interact){
+    Draw(interact);
+    // WebGL 的呈现由浏览器在帧末完成，无需 swap
+}
+
+static void web_main_loop(){
+    if(!g_initialized)return;
+    static int frame_index=0;
+    ++frame_index;
+    if(frame_index==3){// 等运行时的输入系统就绪后再注册一次触摸
+        EM_ASM({ if(Module.wxBindInput)Module.wxBindInput(); });
+    }
+    renderFrame(true);
+}
+
+int main(){
+    try{
+        printf("[web] step1 player.init\n");
+        player.init();
+        printf("[web] step2 webgl context\n");
+
+        EmscriptenWebGLContextAttributes attrs;
+        emscripten_webgl_init_context_attributes(&attrs);
+        attrs.majorVersion=2;
+        attrs.minorVersion=0;
+        attrs.alpha=false;
+        attrs.depth=true;
+        attrs.stencil=true;
+        attrs.antialias=true;
+        attrs.premultipliedAlpha=false;
+        g_ctx=emscripten_webgl_create_context("#canvas",&attrs);
+        if(g_ctx<=0)throw runtime_error("WebGL2 上下文创建失败");
+        emscripten_webgl_make_context_current(g_ctx);
+
+        window_width=EM_ASM_INT({ return Module.canvas?Module.canvas.width|0:800; });
+        window_height=EM_ASM_INT({ return Module.canvas?Module.canvas.height|0:600; });
+        aspect=float(window_width)/window_height;
+        glViewport(0,0,window_width,window_height);
+
+        player.vy=0;
+        printf("[web] step3 size=%dx%d\n",window_width,window_height);
+        if(!fs::exists(ePath("player_data.json")))player.position=world_spawn;
+        printf("[web] step4 Init\n");
+
+        Init();
+        printf("[web] step5 Init done\n");
+        g_initialized=true;
+        Log("wasm: 初始化完成");
+        EM_ASM({ if(Module.wxReady)Module.wxReady(); });
+        emscripten_set_main_loop(web_main_loop,0,1);
+    }
+    catch(const exception& e){
+        Error("wasm 入口异常："+string(e.what()));
+    }
+    return 0;
 }
 
 #endif
