@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#102b46">
+  <title>深中 3D 导航地图</title>
+  <style>
+    :root{color-scheme:light;--navy:#102b46;--blue:#176b9b;--paper:#f4f7f9;--line:#dbe4ea}*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var(--paper);color:var(--navy)}button,input{font:inherit}button{cursor:pointer}.app{height:100%;display:flex;flex-direction:column}.topbar{height:58px;flex:0 0 58px;padding:0 max(16px,env(safe-area-inset-left));display:flex;align-items:center;gap:20px;background:var(--navy);color:white;box-shadow:0 2px 12px #102b4626;z-index:5}.brand{display:flex;align-items:center;gap:11px;min-width:0}.brand-mark{width:31px;height:31px;display:grid;place-items:center;border:1px solid #ffffff55;border-radius:8px;font-weight:800;color:#a9e5ff}.brand strong{display:block;font-size:15px;letter-spacing:1px;white-space:nowrap}.brand small{display:block;margin-top:2px;color:#b8c9d7;font-size:9px;letter-spacing:1.8px}.nav{margin-left:auto;display:flex;align-items:center;gap:7px}.nav button{height:34px;padding:0 13px;border:1px solid #ffffff2b;border-radius:6px;background:#ffffff0a;color:#edf7fc;font-size:12px;transition:background .15s,border-color .15s}.nav button:hover,.nav button.active{background:#ffffff1d;border-color:#ffffff66}.nav button.icon{width:36px;padding:0;font-size:17px}.coords{min-width:152px;text-align:right;font:10px Consolas,monospace;color:#b8c9d7;letter-spacing:.4px}.stage{position:relative;flex:1;min-height:0;background:#dceaf1;overflow:hidden}#canvas{display:block;width:100%;height:100%;outline:none;touch-action:none;user-select:none;-webkit-user-select:none}#canvas:focus-visible{box-shadow:inset 0 0 0 2px #45a9da}.loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 30%,#fff 0,#eef5f8 58%,#e2edf2 100%);z-index:4;transition:opacity .35s}.loading.done{opacity:0;pointer-events:none}.load-card{width:min(420px,calc(100% - 44px));text-align:center}.campus-icon{width:72px;height:72px;margin:0 auto 24px;border:1px solid #b9cbd7;border-radius:18px;display:grid;place-items:center;background:#ffffff9c;box-shadow:0 12px 40px #244b6210}.campus-icon svg{width:43px;height:43px;stroke:#287aa5;fill:none;stroke-width:1.5}.load-card h1{font-size:25px;letter-spacing:3px;margin:0 0 9px}.load-card p{font-size:12px;color:#648095;margin:0 0 25px;line-height:1.7}.progress{height:4px;border-radius:4px;background:#d5e1e8;overflow:hidden}.progress i{display:block;width:8%;height:100%;border-radius:inherit;background:linear-gradient(90deg,#2a86b5,#66c5df);transition:width .25s}.load-meta{display:flex;justify-content:space-between;margin-top:11px;font:10px Consolas,"Microsoft YaHei",monospace;color:#6d8494}.load-note{margin-top:24px!important;font-size:10px!important}.text-panel{position:absolute;left:50%;bottom:max(24px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(620px,calc(100% - 32px));display:flex;gap:8px;padding:10px;background:#fffffff2;border:1px solid #c9d9e2;border-radius:10px;box-shadow:0 10px 40px #173b5240;z-index:6}.text-panel[hidden]{display:none}.text-panel input{min-width:0;flex:1;border:1px solid #b9ccd7;border-radius:6px;padding:11px 13px;color:#17344a;background:white;outline:none}.text-panel input:focus{border-color:#318bb6;box-shadow:0 0 0 3px #318bb61c}.text-panel button{border:0;border-radius:6px;padding:0 18px;background:#176b9b;color:white}.text-panel .cancel{background:#e7eef2;color:#355266;padding:0 13px}.help{border:0;padding:0;width:min(520px,calc(100% - 32px));border-radius:14px;box-shadow:0 24px 90px #0b243b55;color:var(--navy)}.help::backdrop{background:#0a22386b;backdrop-filter:blur(3px)}.help-body{padding:28px}.help h2{margin:0 0 8px;font-size:22px}.help p{color:#62798a;font-size:12px;line-height:1.7}.help-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 24px;margin:22px 0}.help-grid div{display:flex;align-items:center;gap:10px;font-size:12px}.help kbd{min-width:76px;text-align:center;padding:5px 7px;border:1px solid #cbd8df;border-bottom-width:2px;border-radius:5px;background:#f4f7f9;font:11px Consolas,monospace}.help-close{width:100%;border:0;border-radius:7px;background:var(--navy);color:white;padding:11px}.debug-panel{position:absolute;left:8px;bottom:8px;z-index:7;max-width:calc(100% - 16px);margin:0;padding:6px 8px;background:#102b46dc;color:#d9f3ff;border-radius:4px;font:10px Consolas,monospace;white-space:pre-wrap;pointer-events:none}.toast{position:absolute;top:16px;left:50%;transform:translate(-50%,-8px);padding:10px 16px;border-radius:7px;background:#102b46ed;color:white;font-size:12px;opacity:0;pointer-events:none;transition:.2s;z-index:8}.toast.show{opacity:1;transform:translate(-50%,0)}.fatal{position:absolute;inset:0;display:none;place-items:center;background:#f4f7f9;z-index:10;padding:30px;text-align:center}.fatal h2{font-size:22px}.fatal p{max-width:580px;color:#60788a;line-height:1.8;font-size:13px}.fatal button{border:0;border-radius:6px;padding:10px 20px;background:var(--navy);color:white}@media(max-width:760px){.topbar{height:50px;flex-basis:50px;gap:8px;padding:0 10px}.brand-mark{width:29px;height:29px}.brand strong{font-size:13px}.brand small,.coords,.nav .page-label{display:none}.nav{gap:5px}.nav button{width:34px;height:32px;padding:0;font-size:15px}.nav button.icon{font-size:16px}.help-grid{grid-template-columns:1fr}.text-panel{bottom:14px}}@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+  </style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">深</span><div><strong>深中 3D 导航地图</strong><small>SHENZHEN MIDDLE SCHOOL · CAMPUS NAVIGATION</small></div></div>
+    <div class="coords" id="coords">地图载入中</div>
+    <nav class="nav" aria-label="网页控制">
+      <button id="worldBtn" class="active" title="返回三维地图">◉ <span class="page-label">地图</span></button>
+      <button id="searchBtn" title="搜索地点并导航">⌕ <span class="page-label">地点导航</span></button>
+      <button id="settingsBtn" title="地图设置">⚙ <span class="page-label">设置</span></button>
+      <button id="helpBtn" class="icon" title="操作帮助" aria-label="操作帮助">?</button>
+      <button id="fullscreenBtn" class="icon" title="全屏" aria-label="全屏">⛶</button>
+    </nav>
+  </header>
+  <main class="stage" id="stage">
+    <canvas id="canvas" tabindex="0" aria-label="深圳中学三维校园地图。WASD 移动，拖动鼠标转动视角。"></canvas>
+    <section class="loading" id="loading">
+      <div class="load-card">
+        <div class="campus-icon"><svg viewBox="0 0 48 48"><path d="M5 41h38M9 41V19h30v22M6 19l18-12 18 12M15 41V27h6v14M28 25h5v5h-5zM28 34h5v7M13 15h22"/></svg></div>
+        <h1>深中 3D 导航地图</h1><p>真实校园体素地图 · 地点搜索 · 路径导航</p>
+        <div class="progress"><i id="progressBar"></i></div>
+        <div class="load-meta"><span id="loadText">准备 WebAssembly 运行环境</span><span id="loadPercent">0%</span></div>
+        <p class="load-note">首次载入需要下载地图与字体资源，请稍候。</p>
+      </div>
+    </section>
+    <form class="text-panel" id="textPanel" hidden>
+      <input id="textInput" autocomplete="off" spellcheck="false" aria-label="搜索地点或输入指令" placeholder="输入地点名称、编号或 / 指令">
+      <button type="submit">确定</button><button type="button" class="cancel" id="textCancel">取消</button>
+    </form>
+    <pre class="debug-panel" id="debugPanel" hidden></pre>
+    <div class="toast" id="toast"></div>
+    <section class="fatal" id="fatal"><div><h2>无法启动三维地图</h2><p id="fatalText">请使用支持 WebGL 2 的新版 Chrome、Edge、Firefox 或 Safari，并开启硬件加速。</p><button onclick="location.reload()">重新载入</button></div></section>
+  </main>
+</div>
+<dialog class="help" id="helpDialog"><div class="help-body"><h2>校园漫游与导航</h2><p>点击“地点导航”，输入地点名称或编号，再点击结果右侧的“导航”。地图中蓝色箭头显示路线，可切换自动行走。</p><div class="help-grid"><div><kbd>W A S D</kbd><span>前后左右移动</span></div><div><kbd>鼠标拖动</kbd><span>转动观察视角</span></div><div><kbd>Space</kbd><span>跳跃 / 上升</span></div><div><kbd>Shift</kbd><span>潜行 / 下降</span></div><div><kbd>T 或 /</kbd><span>打开指令输入</span></div><div><kbd>滚轮</kbd><span>滚动地点与设置列表</span></div><div><kbd>Esc</kbd><span>返回三维地图</span></div><div><kbd>触屏拖动</kbd><span>视角与虚拟摇杆</span></div></div><p>位置、设置和地图修改保存在当前浏览器的 IndexedDB 中。清除网站数据会同时清除这些修改。</p><button class="help-close" id="helpClose">开始探索</button></div></dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const diagnostics=[];
+const reportDiagnostic=text=>{diagnostics.push(String(text));if(diagnostics.length>40)diagnostics.shift();if(new URLSearchParams(location.search).has('debug'))$('debugPanel').textContent=diagnostics.join('\n');};
+window.addEventListener('error',event=>reportDiagnostic('JS: '+event.message));
+window.addEventListener('unhandledrejection',event=>reportDiagnostic('Promise: '+(event.reason?.stack||String(event.reason))));
+if(new URLSearchParams(location.search).has('debug'))$('debugPanel').hidden=false;
+const canvas = $('canvas');
+let ready = false;
+let toastTimer;
+const toast = text => { $('toast').textContent=text; $('toast').classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('toast').classList.remove('show'),2200); };
+const call = (name, ...args) => {
+  if (!ready) return;
+  const types = args.map(value => typeof value === 'number' ? (Number.isInteger(value) ? 'number' : 'number') : 'string');
+  try { return Module.ccall(name, null, types, args); } catch (error) { console.error(name, error); }
+};
+const callString = name => {
+  if (!ready) return '';
+  try { return Module.ccall(name, 'string', [], []); } catch (error) { console.error(name, error); return ''; }
+};
+const resize = () => {
+  const rect = $('stage').getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const width = Math.max(1, Math.round(rect.width*dpr));
+  const height = Math.max(1, Math.round(rect.height*dpr));
+  if (canvas.width !== width || canvas.height !== height) { canvas.width=width; canvas.height=height; }
+  call('web_resize', width, height);
+};
+const point = event => {
+  const rect=canvas.getBoundingClientRect();
+  return [(event.clientX-rect.left)*canvas.width/rect.width,(event.clientY-rect.top)*canvas.height/rect.height];
+};
+const pointers = new Map();
+canvas.addEventListener('pointerdown', event => {
+  event.preventDefault(); canvas.focus(); canvas.setPointerCapture(event.pointerId);
+  const [x,y]=point(event); const id=event.pointerType==='mouse'?0:event.pointerId;
+  pointers.set(event.pointerId,{id,button:event.button});
+  call('web_pointer',event.button===2?4:0,id,x,y);
+});
+canvas.addEventListener('pointermove', event => {
+  const [x,y]=point(event); const active=pointers.get(event.pointerId);
+  const id=active?active.id:(event.pointerType==='mouse'?0:event.pointerId);
+  call('web_pointer',1,id,x,y);
+});
+const pointerEnd = (event,cancel=false) => {
+  const active=pointers.get(event.pointerId); if(!active)return;
+  const [x,y]=point(event); call('web_pointer',cancel?5:(active.button===2?3:2),active.id,x,y);
+  pointers.delete(event.pointerId);
+};
+canvas.addEventListener('pointerup',event=>pointerEnd(event));
+canvas.addEventListener('pointercancel',event=>pointerEnd(event,true));
+canvas.addEventListener('contextmenu',event=>event.preventDefault());
+canvas.addEventListener('wheel',event=>{
+  event.preventDefault(); const unit=event.deltaMode===1?16:event.deltaMode===2?canvas.height:1;
+  call('web_wheel',Math.max(-1200,Math.min(1200,-event.deltaY*unit)));
+},{passive:false});
+const handledKeys = new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft','ShiftRight','KeyT','Slash','Escape']);
+window.addEventListener('keydown',event=>{
+  if(!ready||$('helpDialog').open||event.target===$('textInput')||!handledKeys.has(event.code))return;
+  event.preventDefault(); call('web_key',0,event.code);
+});
+window.addEventListener('keyup',event=>{
+  if(!ready||event.target===$('textInput')||!handledKeys.has(event.code))return;
+  event.preventDefault(); call('web_key',1,event.code);
+});
+window.addEventListener('blur',()=>call('web_release_keys'));
+document.addEventListener('visibilitychange',()=>{if(document.hidden){call('web_release_keys');if(Module.webPersist)Module.webPersist();}});
+$('textPanel').addEventListener('submit',event=>{event.preventDefault();call('web_text_submit');});
+$('textInput').addEventListener('input',event=>call('web_text_input',event.target.value));
+$('textInput').addEventListener('keydown',event=>{
+  if(event.key==='Escape'){event.preventDefault();call('web_text_cancel');}
+});
+$('textCancel').addEventListener('click',()=>call('web_text_cancel'));
+const openPage = page => { call('web_open_page',page); canvas.focus(); };
+$('worldBtn').addEventListener('click',()=>openPage(0));
+$('searchBtn').addEventListener('click',()=>openPage(1));
+$('settingsBtn').addEventListener('click',()=>openPage(2));
+$('helpBtn').addEventListener('click',()=>{call('web_release_keys');$('helpDialog').showModal();});
+$('helpClose').addEventListener('click',()=>$('helpDialog').close());
+$('fullscreenBtn').addEventListener('click',async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch(_){toast('当前浏览器不支持全屏');}});
+new ResizeObserver(resize).observe($('stage'));
+window.addEventListener('resize',resize);
+var Module = {
+  canvas,
+  locateFile(path) { return 'dist/' + path; },
+  preRun: [],
+  print(text) { reportDiagnostic(text); },
+  printErr(text) { reportDiagnostic(text); },
+  setStatus(text) {
+    if (!text) return;
+    const match=/([^(]+)\((\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)\)/.exec(text);
+    let percent=match?Math.round(Number(match[2])/Number(match[3])*90):18;
+    $('loadText').textContent=match?'下载地图资源':text.replace(/^\.\.\./,'');
+    $('loadPercent').textContent=percent+'%'; $('progressBar').style.width=Math.max(8,percent)+'%';
+  },
+  onRuntimeInitialized() { resize(); },
+  wxBindInput() {},
+  wxReady() {
+    ready=true; resize();
+    $('progressBar').style.width='100%'; $('loadPercent').textContent='100%'; $('loadText').textContent='校园地图已就绪';
+    $('loading').style.display='none';
+    setInterval(()=>call('web_frame'),1000/60);
+    setInterval(()=>{if(Module.webPersist)Module.webPersist();},5000);
+  },
+  wxShowKeyboard() {
+    const panel=$('textPanel'); panel.hidden=false;
+    const input=$('textInput'); input.value=callString('web_get_text');
+    requestAnimationFrame(()=>{input.focus();input.setSelectionRange(input.value.length,input.value.length);});
+  },
+  wxHideKeyboard() { $('textPanel').hidden=true; canvas.focus(); },
+  webCopyText(text) {
+    if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(text).then(()=>toast('已复制到剪贴板')).catch(()=>toast('复制失败'));return true;}
+    const area=document.createElement('textarea');area.value=text;document.body.appendChild(area);area.select();
+    const ok=document.execCommand('copy');area.remove();toast(ok?'已复制到剪贴板':'复制失败');return ok;
+  },
+  onAbort(reason) { $('fatal').style.display='grid'; $('fatalText').textContent='运行已停止：'+reason; console.error(reason); }
+};
+setInterval(()=>{
+  if(!ready)return;
+  const state=callString('web_debug_state'); if(!state)return;
+  if(new URLSearchParams(location.search).has('debug')){$('debugPanel').hidden=false;$('debugPanel').textContent=state+'\n'+diagnostics.join('\n');}
+  const player=/player=\(([^)]+)\)/.exec(state); if(player){const [x,y,z]=player[1].split(',');$('coords').textContent=`X ${x}  Y ${y}  Z ${z}`;}
+  const page=Number(call('web_page'));
+  $('worldBtn').classList.toggle('active',page===0);$('searchBtn').classList.toggle('active',page===1);$('settingsBtn').classList.toggle('active',page===2);
+},600);
+</script>
+<script src="dist/sms3d.js"></script>
+</body>
+</html>
