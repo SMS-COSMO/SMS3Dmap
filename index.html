@@ -86,6 +86,19 @@ const toggleRotated = force => {
   requestAnimationFrame(resize);
   return next;
 };
+let landscapeMode = false;
+const isPortrait = () => window.innerHeight > window.innerWidth;
+const reconcileOrientation = () => {
+  if (!landscapeMode) {
+    if (isRotated()) toggleRotated(false);
+    return;
+  }
+  // CSS 旋转只在浏览器仍给出竖屏视口时兜底使用；
+  // 一旦系统/浏览器已经把视口切成横屏，必须立即撤掉 CSS 旋转，
+  // 否则两个 90° 会叠加成 180° 或让页面上端指向错误方向。
+  const needRotate = isPortrait();
+  if (needRotate !== isRotated()) toggleRotated(needRotate);
+};
 const point = event => {
   if (isRotated()) {
     // .app 的布局尺寸是 (innerHeight, innerWidth)，绕左上角顺时针旋转 90°：
@@ -152,37 +165,56 @@ const lockLandscape = async () => {
   } catch (_) {}
   return false;
 };
-$('fullscreenBtn').addEventListener('click', async () => {
-  try {
-    if (document.fullscreenElement || isRotated()) {
-      try { if (document.fullscreenElement) await document.exitFullscreen(); } catch (_) {}
-      unlockOrientation();
-      if (isRotated()) toggleRotated(false);
-      return;
-    }
-    let entered = false;
-    try { await document.documentElement.requestFullscreen(); entered = true; } catch (_) {}
-    const locked = await lockLandscape();
-    if (!locked && window.innerHeight > window.innerWidth) {
-      toggleRotated(true);
-      toast(entered ? '已进入横屏显示' : '当前浏览器不支持全屏，已切换横屏显示');
-    } else if (!entered) {
-      toast('当前浏览器不支持全屏');
-    }
-  } catch (_) {
-    if (isRotated()) toggleRotated(false);
-    else if (window.innerHeight > window.innerWidth) { toggleRotated(true); toast('已切换横屏显示'); }
-    else toast('当前浏览器不支持全屏');
+const enterLandscapeMode = async () => {
+  landscapeMode = true;
+  let entered = false;
+  try { await document.documentElement.requestFullscreen(); entered = true; } catch (_) {}
+  // 不依赖 lock() 的返回值：部分 WebView 会 resolve 但实际不旋转，
+  // 或稍后才旋转。稍后按实际视口尺寸统一校正，期间 resize/orientationchange 也会触发。
+  lockLandscape();
+  setTimeout(reconcileOrientation, 50);
+  setTimeout(reconcileOrientation, 400);
+  setTimeout(reconcileOrientation, 1000);
+  if (!entered) {
+    setTimeout(() => {
+      if (isRotated()) toast('当前浏览器不支持全屏，已切换横屏显示');
+      else toast('当前浏览器不支持全屏');
+    }, 120);
   }
+};
+const exitLandscapeMode = async () => {
+  landscapeMode = false;
+  try { if (document.fullscreenElement) await document.exitFullscreen(); } catch (_) {}
+  unlockOrientation();
+  if (isRotated()) toggleRotated(false);
+};
+$('fullscreenBtn').addEventListener('click', async () => {
+  if (landscapeMode || document.fullscreenElement || isRotated()) {
+    await exitLandscapeMode();
+    return;
+  }
+  await enterLandscapeMode();
 });
 document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement) {
+    // 通过 ESC/系统返回退出全屏时，同时退出横屏模式
+    landscapeMode = false;
     unlockOrientation();
     if (isRotated()) toggleRotated(false);
+  } else {
+    // 刚进入全屏时方向可能稍后才切换，稍后按实际视口校正
+    setTimeout(reconcileOrientation, 50);
+    setTimeout(reconcileOrientation, 400);
+    setTimeout(reconcileOrientation, 1000);
   }
 });
-new ResizeObserver(resize).observe($('stage'));
-window.addEventListener('resize',resize);
+const onViewportChange = () => { reconcileOrientation(); resize(); };
+new ResizeObserver(onViewportChange).observe($('stage'));
+window.addEventListener('resize', onViewportChange);
+window.addEventListener('orientationchange', onViewportChange);
+if (screen.orientation && screen.orientation.addEventListener) {
+  screen.orientation.addEventListener('change', onViewportChange);
+}
 var Module = {
   canvas,
   locateFile(path) { return 'dist/' + path; },
@@ -291,7 +323,7 @@ var Module = {
 // Service Worker 离线缓存：首次加载后把 dist 三个大文件写入 Cache Storage，
 // 之后由 sw.js 的 cache-first 策略直接命中，避免每次进入都重新下载。
 // 修改 sw.js 的 CACHE_NAME 并在每次发布新版本时递增，即可让客户端更新缓存。
-const SW_CACHE_NAME='sms3d-web-a653a470b2e7';
+const SW_CACHE_NAME='sms3d-web-fdd7a605ed70';
 const SW_ASSETS=['dist/sms3d.js','dist/sms3d.wasm','dist/sms3d.data'];
 const warmAssetCache=async()=>{
   if(!('serviceWorker' in navigator) || !('caches' in window))return;
