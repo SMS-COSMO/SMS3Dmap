@@ -333,7 +333,7 @@ var Module = {
 // 之后由 sw.js 的 cache-first 策略直接命中，避免每次进入都重新下载。
 // 修改 sw.js 的 CACHE_NAME 并在每次发布新版本时递增，即可让客户端更新缓存。
 const IS_LOCAL_DEV = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '::1';
-const SW_CACHE_NAME='sms3d-web-d4203a788ab2';
+const SW_CACHE_NAME='sms3d-web-f8a78eaa0261';
 const SW_ASSETS=['dist/sms3d.js','dist/sms3d.wasm','dist/sms3d.data'];
 const warmAssetCache=async()=>{
   // 本地开发时不注册/使用 Service Worker，避免 build.bat 重建后仍被旧缓存挡住的假象。
