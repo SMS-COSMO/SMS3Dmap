@@ -332,9 +332,12 @@ var Module = {
 // Service Worker 离线缓存：首次加载后把 dist 三个大文件写入 Cache Storage，
 // 之后由 sw.js 的 cache-first 策略直接命中，避免每次进入都重新下载。
 // 修改 sw.js 的 CACHE_NAME 并在每次发布新版本时递增，即可让客户端更新缓存。
-const SW_CACHE_NAME='sms3d-web-741685cdebd4';
+const IS_LOCAL_DEV = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '::1';
+const SW_CACHE_NAME='sms3d-web-d4203a788ab2';
 const SW_ASSETS=['dist/sms3d.js','dist/sms3d.wasm','dist/sms3d.data'];
 const warmAssetCache=async()=>{
+  // 本地开发时不注册/使用 Service Worker，避免 build.bat 重建后仍被旧缓存挡住的假象。
+  if(IS_LOCAL_DEV)return;
   if(!('serviceWorker' in navigator) || !('caches' in window))return;
   try{
     await navigator.serviceWorker.register('./sw.js');
@@ -371,9 +374,27 @@ if (location.protocol === 'file:') {
     + '或使用任意 HTTP 服务器（如 python -m http.server 8080），'
     + '然后访问 http://localhost:8080/；部署到 GitHub Pages 等 HTTPS 站点可直接使用。';
 } else {
-  const script = document.createElement('script');
-  script.src = 'dist/sms3d.js';
-  document.body.appendChild(script);
+  const localDev = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '::1';
+  const loadApp = () => {
+    const script = document.createElement('script');
+    script.src = 'dist/sms3d.js';
+    document.body.appendChild(script);
+  };
+  if (localDev) {
+    // 清理本地遗留的 Service Worker 和 Cache Storage，保证本地重建后立即读到新 dist。
+    const cleanup = [];
+    if ('serviceWorker' in navigator) {
+      cleanup.push(navigator.serviceWorker.getRegistrations()
+        .then(regs => Promise.all(regs.map(reg => reg.unregister()))).catch(() => {}));
+    }
+    if ('caches' in window) {
+      cleanup.push(caches.keys()
+        .then(keys => Promise.all(keys.map(key => caches.delete(key)))).catch(() => {}));
+    }
+    Promise.all(cleanup).finally(loadApp);
+  } else {
+    loadApp();
+  }
 }
 </script>
 </body>
