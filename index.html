@@ -332,7 +332,7 @@ var Module = {
 // Service Worker 离线缓存：首次加载后把 dist 三个大文件写入 Cache Storage，
 // 之后由 sw.js 的 cache-first 策略直接命中，避免每次进入都重新下载。
 // 修改 sw.js 的 CACHE_NAME 并在每次发布新版本时递增，即可让客户端更新缓存。
-const SW_CACHE_NAME='sms3d-web-d1d59319f88c';
+const SW_CACHE_NAME='sms3d-web-741685cdebd4';
 const SW_ASSETS=['dist/sms3d.js','dist/sms3d.wasm','dist/sms3d.data'];
 const warmAssetCache=async()=>{
   if(!('serviceWorker' in navigator) || !('caches' in window))return;
