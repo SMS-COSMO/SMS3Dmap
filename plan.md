@@ -41,8 +41,8 @@
 - [x] 无 .git 内嵌问题；主仓工作区只包含有意的整理改动。
 - [ ] 在 Windows + Visual Studio 实际编译 Debug|x64 / Release|x64（当前 Linux/proot 环境无 MSVC，无法完成）。
 - [ ] 运行冒烟测试：启动、`/help`、`/setblock`、`/renderdistance`、导航路径、退出。
-- [x] Cloudflare Pages 首次部署成功，`https://sms3dmap.pages.dev/` 返回 HTTP 200（部署记录见 `agent.md`）。
-- [x] GitHub Pages `gh-pages` 分支已推送并启用，线上地址可用（最终验证见提交/部署记录）。
+- [x] Cloudflare Pages 首次部署成功，`https://sms3dmap.pages.dev/` 以及 `dist/sms3d.js`、`dist/sms3d.wasm`、`dist/sms3d.data`、`sw.js` 均返回 HTTP 200（2026-12-18 验证）。
+- [x] GitHub Pages `gh-pages` 分支已推送并启用（状态 `built`），`https://sms-cosmo.github.io/SMS3Dmap/` 以及 `dist/*`、`sw.js` 均返回 HTTP 200（2026-12-18 验证）。
 
 ## 5. 待办（按优先级）
 

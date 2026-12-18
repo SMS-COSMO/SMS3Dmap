@@ -9,7 +9,7 @@
 - 主仓本地路径：`/root/workspace/cosmo/SMS3Dmap-web/SMS3Dmap/`（分支 `master`）。
 - 线上代码仓库：<https://github.com/SMS-COSMO/SMS3Dmap>（由上游 `lisirui-Ray/SMS3Dmap` fork 后整理而来）。
 - 上游：<https://github.com/lisirui-Ray/SMS3Dmap>；上游 Web 产物仓：<https://github.com/lisirui-Ray/SMS3Dmap-web>。
-- 静态站点：Cloudflare Pages <https://sms3dmap.pages.dev/>；GitHub Pages <https://sms-cosmo.github.io/SMS3Dmap/>。
+- 静态站点：Cloudflare Pages <https://sms3dmap.pages.dev/>；GitHub Pages <https://sms-cosmo.github.io/SMS3Dmap/>（2026-12-18 已验证两者首页与 `dist/*` 资源均返回 200）。
 - 当前游戏版本：`GameVersion = "0.3.8.0"`（见 `SMS3Dmap/world_data.h`）。
 - 外部工作区根目录 `/root/workspace/cosmo/SMS3Dmap-web/` 不是 git 仓库，里面并列放着主仓 `SMS3Dmap/`、Web 产物仓 `SMS3Dmap-web/` 以及本文件、`plan.md`。主仓里也放了同内容的 `agent.md` / `plan.md` 方便 GitHub 上接手。
 

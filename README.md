@@ -9,7 +9,7 @@
 - Cloudflare Pages：<https://sms3dmap.pages.dev/>
 - GitHub Pages：<https://sms-cosmo.github.io/SMS3Dmap/>
 
-Web 版是独立构建产物，源码不在主仓中；主仓的 `gh-pages` 分支保存当前发布的静态产物，见 [`SMS3Dmap-web`](https://github.com/lisirui-Ray/SMS3Dmap-web) 的说明与 `plan.md`。
+Web 版是独立构建产物，源码不在主仓中；主仓的 `gh-pages` 分支保存当前发布的静态产物，上游产物仓见 [`lisirui-Ray/SMS3Dmap-web`](https://github.com/lisirui-Ray/SMS3Dmap-web)，部署说明见 `plan.md`。
 
 ## 主要功能
 
