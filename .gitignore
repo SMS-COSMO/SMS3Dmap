@@ -361,3 +361,21 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# ---------------------------------------------------------------------------
+# SMS3Dmap 本地生成物与开发备份（不要提交）
+# ---------------------------------------------------------------------------
+
+# 运行时生成的日志、调试轨迹和个人存档
+SMS3Dmap/log.txt
+SMS3Dmap/dbg_move.txt
+SMS3Dmap/player_data.json
+SMS3Dmap/region/*(保存中)*
+SMS3Dmap/region/*(保存完成)*
+
+# 编译产物
+*.exe
+
+# 本地备份目录（历史版本请通过 Git 历史找回）
+**/备份文件夹/
+_backup_*/

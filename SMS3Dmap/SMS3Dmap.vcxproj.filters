@@ -16,7 +16,7 @@
     <Filter Include="着色器">
       <UniqueIdentifier>{bf4a2634-8a0a-45f8-8483-132f723837fa}</UniqueIdentifier>
     </Filter>
-    <Filter Include="开发日志">
+    <Filter Include="文档">
       <UniqueIdentifier>{414d7eb0-2db0-4dc1-9f77-9ba04e18b209}</UniqueIdentifier>
     </Filter>
   </ItemGroup>
@@ -33,13 +33,7 @@
     <ClInclude Include="stb_image.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="test.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="upgraded_list.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="随机字符串.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="resource.h">
@@ -71,9 +65,6 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="MC地图转换程序.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
     <ClCompile Include="lz4.c">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -81,9 +72,6 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="SMS3Dmap.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="字符串字面量统计器.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="..\include\SolTrack.c">
@@ -94,11 +82,11 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <None Include="开发任务.md">
-      <Filter>开发日志</Filter>
+    <None Include="..\docs\TASKS.md">
+      <Filter>文档</Filter>
     </None>
-    <None Include="README.md">
-      <Filter>开发日志</Filter>
+    <None Include="..\docs\DEVELOPMENT.md">
+      <Filter>文档</Filter>
     </None>
     <None Include="shaders\2Dline.frag">
       <Filter>着色器</Filter>
@@ -145,7 +133,6 @@
     <None Include="shaders\polygon.frag">
       <Filter>着色器</Filter>
     </None>
-    <None Include="packages.config" />
     <None Include="shaders\2Dimage.frag">
       <Filter>着色器</Filter>
     </None>

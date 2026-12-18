@@ -1,5 +1,9 @@
-SMS3Dmap Programming Guide
-===============================
+SMS3Dmap 开发者指南
+===================
+
+> 本文由原仓库 `SMS3Dmap/README.md` 迁移至 `docs/DEVELOPMENT.md`。
+> 文中部分行号会随代码演进过期，遇到不一致时以当前源码为准；接手前请先读根目录的 `agent.md` 与 `plan.md`。
+
 ---
 ## 一、Visual Studio
 ### 技术规格与依赖
@@ -14,18 +18,18 @@ SMS3Dmap Programming Guide
 
 ### 项目文件夹架构：
 ```
-深中3D导航地图
+深中3D导航地图（仓库根目录）
 ├─ 深中3D导航地图.slnx：Visual Studio解决方案文件
+├─ docs：开发文档（本文件、任务清单）
+├─ tools：独立离线工具工程（地图转换、方块写入、字面量统计）
 ├─ include：公共头文件（json.hpp、solar_track、SolTrack 太阳轨迹算法等）
 ├─ OpenGL ES：OpenGL ES / EGL 相关的头文件（include）和库文件（lib）
-├─ packages：NuGet 包
 ├─ SMS3Dmap：主工程（游戏本体）
 │    ├─ freetype：字体渲染库
 │    ├─ libiconv：编码转换库
 │    ├─ region：世界地图方块数据
 │    ├─ shaders：着色器代码文件
 │    ├─ textures：材质包
-│    ├─ 备份文件夹：历史版本备份
 │    ├─ SMS3Dmap.vcxproj：主工程文件
 │    ├─ SMS3Dmap.cpp：程序入口、Win32 窗口与消息循环、渲染主循环
 │    ├─ world_data.h：方块/区块/世界数据、指令解析与执行
@@ -36,13 +40,7 @@ SMS3Dmap Programming Guide
 │    ├─ smol-atlas.cpp/.h：字符图集构建
 │    ├─ lz4.c/.h：LZ4 压缩
 │    ├─ stb_image.h：图片解码
-│    ├─ MC地图读取程序.py / MC地图转换程序.cpp：Minecraft 存档转换工具
 │    └─ 其它.h和.cpp文件（Windows.h、资源文件等）
-├─ standalone_tool：独立工具工程
-└─ x64
-     └─ Debug
-         ├─ 外部DLL
-         └─ SMS3Dmap.exe
 ```
 ### Visual Studio基本功能
 * 视图->解决方案资源管理器：查看项目文件夹架构。在其中：
@@ -347,10 +345,10 @@ unordered_set<BlockType>entity_block={BlockType::stairs,BlockType::smooth_stone_
 ```
 只有登记进 `entity_block` 的方块才会走「Box 拆解 + 面合并」的路径。**满方块不需要登记**；台阶、楼梯、栅栏这类"只占方块一部分"的方块必须加进去，否则会被当成整块 `16×16×16` 渲染，看起来就是一个大方块。
 
-### 6. 用新方块写入器.exe 批量写方块数据
-`SMS3Dmap\新方块写入器.exe` 是配套的离线工具，用于批量往世界数据里写入新方块（`world_data.h:234` 的 `clear_block` 注释提到它曾为兼容该工具而保留）。
+### 6. 用新方块写入器批量写方块数据
+离线工具源码现在位于 `tools/新方块写入器.cpp`（对应 `tools/tools.vcxproj`），用于批量往世界数据里写入新方块（`world_data.h` 中 `clear_block` 的注释提到它曾为兼容该工具而保留）。在 Visual Studio 中编译 `tools/tools.vcxproj`，并在 `tools/` 目录作为工作目录运行；工具会读取同目录的 `world_data.h` 与 `MC地图转换程序.cpp`，写回前自动备份到 `tools/备份文件夹/新增方块前备份/`（该备份目录已被 `.gitignore` 忽略）。
 
-> 该工具无源码，具体用法（运行方式、输入格式）请向工具作者确认后补充。日常少量放置直接用游戏内 `/setblock x y z 方块中文名 sv值` 即可。
+> 运行后按提示输入模式与方块信息即可；日常少量放置直接用游戏内 `/setblock x y z 方块中文名 sv值`。若只是统计字符串字面量，使用 `tools/字符串字面量统计器.cpp`；Minecraft 存档读取脚本是 `tools/MC地图读取程序.py`（需要 `pip install anvil-parser2`，并通过环境变量 `SMS3D_MC_REGION_DIR` 指定 `.mca` 所在 region 目录）。
 
 ### 7. 验证
 * 启动程序，`/setblock 0 64 0 樱花木楼梯 0`；

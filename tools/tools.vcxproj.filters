@@ -21,9 +21,6 @@
     <ClCompile Include="MC地图转换程序.cpp">
       <Filter>资源文件</Filter>
     </ClCompile>
-    <ClCompile Include="删.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="world_data.h">
