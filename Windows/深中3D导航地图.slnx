@@ -1,0 +1,8 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="SMS3Dmap/SMS3Dmap.vcxproj" Id="7e0b8a4b-ff1d-4160-bd49-ea59ac6e9515" />
+  <Project Path="standalone_tool/standalone_tool.vcxproj" Id="7ace13db-e69c-494a-b0ff-2d1ad520cd4f" />
+</Solution>

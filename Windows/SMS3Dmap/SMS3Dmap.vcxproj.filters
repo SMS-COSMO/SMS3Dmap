@@ -1,0 +1,174 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="源文件">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    </Filter>
+    <Filter Include="头文件">
+      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
+      <Extensions>h;hh;hpp;hxx;h++;hm;inl;inc;ipp;xsd</Extensions>
+    </Filter>
+    <Filter Include="资源文件">
+      <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
+      <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
+    </Filter>
+    <Filter Include="着色器">
+      <UniqueIdentifier>{bf4a2634-8a0a-45f8-8483-132f723837fa}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="开发日志">
+      <UniqueIdentifier>{414d7eb0-2db0-4dc1-9f77-9ba04e18b209}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="IME_inputer.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="lz4.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="NAVIGATION.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="stb_image.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="test.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="upgraded_list.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="随机字符串.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="resource.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="smol-atlas.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="MVP.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="renderAPI.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="Windows.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="world_data.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="AndroidJNIHelper.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\bimap.hpp">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\solar_track.hpp">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="concurrency.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="MC地图转换程序.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="lz4.c">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="smol-atlas.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="SMS3Dmap.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="字符串字面量统计器.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="..\include\SolTrack.c">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="..\include\solar_track.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="开发任务.md">
+      <Filter>开发日志</Filter>
+    </None>
+    <None Include="README.md">
+      <Filter>开发日志</Filter>
+    </None>
+    <None Include="shaders\2Dline.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Dline.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Dpolygon.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Drectangle.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Drectangle.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Drounded_rectangle.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Drounded_rectangle.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Dtext.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Dtext.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\3DFace.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\3DFace.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\3Dline.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\3Dline.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\3Dpolygon.vert">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\polygon.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="packages.config" />
+    <None Include="shaders\2Dimage.frag">
+      <Filter>着色器</Filter>
+    </None>
+    <None Include="shaders\2Dimage.vert">
+      <Filter>着色器</Filter>
+    </None>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="SMS3Dmap.rc">
+      <Filter>资源文件</Filter>
+    </ResourceCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <Image Include="icon1.ico">
+      <Filter>资源文件</Filter>
+    </Image>
+  </ItemGroup>
+  <ItemGroup>
+    <Text Include="location.txt">
+      <Filter>资源文件</Filter>
+    </Text>
+  </ItemGroup>
+</Project>
