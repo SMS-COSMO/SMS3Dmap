@@ -1,0 +1,35 @@
+{
+  "deviceOrientation": "landscape",
+  "showStatusBar": false,
+  "networkTimeout": {
+    "request": 10000
+  },
+  "subpackages": [
+    {
+      "name": "pkgra",
+      "root": "pkgra/"
+    },
+    {
+      "name": "pkgf1",
+      "root": "pkgf1/"
+    },
+    {
+      "name": "pkgf2",
+      "root": "pkgf2/"
+    },
+    {
+      "name": "pkgf3",
+      "root": "pkgf3/"
+    }
+  ],
+  "permission": {
+    "scope.userLocation": {
+      "desc": "用于在地图中显示您的实时位置并进行导航"
+    }
+  },
+  "requiredPrivateInfos": [
+    "getLocation",
+    "startLocationUpdate",
+    "onLocationChange"
+  ]
+}
