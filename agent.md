@@ -1,11 +1,11 @@
 # agent.md — SMS3Dmap 接手说明
 
-> 更新时间：2026-12-18（Asia/Shanghai）。后续 AI / 维护者请先读本文件，再读 `plan.md`、`README.md` 与 `SMS3Dmap/docs/DEVELOPMENT.md`。
+> 更新时间：2026-12-22（Asia/Shanghai）。后续 AI / 维护者请先读本文件，再读 `plan.md`、`README.md` 与 `docs/DEVELOPMENT.md`。
 > 本文件**不含明文密钥**。密钥只保存在本机受保护文件中，详见「凭据与部署」。
 
 ## 1. 一句话与当前结论
 
-- 项目：**深中3D导航地图**，C++20 + OpenGL ES 的 Minecraft 风格校园体素导航地图，主目标平台是 Windows x64（Visual Studio，工具集 v145），源码内另有 Android / OHOS / Emscripten 分支。
+- 项目：**深中3D导航地图**，C++20 + OpenGL ES 的 Minecraft 风格校园体素导航地图。仓库现含 Windows（根工程与 `Windows/` 快照）、Android（`Android/`）、Web（`Web/`，Emscripten）与微信小游戏（`WeChat/`）平台目录；OHOS 仍只有条件编译代码。
 - 主仓本地路径：`/root/workspace/cosmo/SMS3Dmap-web/SMS3Dmap/`（分支 `master`）。
 - 线上代码仓库：<https://github.com/SMS-COSMO/SMS3Dmap>（由上游 `lisirui-Ray/SMS3Dmap` fork 后整理而来）。
 - 上游：<https://github.com/lisirui-Ray/SMS3Dmap>；上游 Web 产物仓：<https://github.com/lisirui-Ray/SMS3Dmap-web>。
@@ -24,10 +24,10 @@
 
 - 主仓 `origin` 应指向 `https://github.com/SMS-COSMO/SMS3Dmap`；`upstream` 指向 `https://github.com/lisirui-Ray/SMS3Dmap`。
 - 主仓分支：`master` 保存源码与运行时资源；`gh-pages` 保存部署用的静态站点（源自同级 `SMS3Dmap-web` 仓，含 `.nojekyll`、`index.html`、`sw.js`、`dist/*`）。
-- 上游 `SMS3Dmap-web` 是**预构建产物仓**，不含 C++ Web 构建脚本；`SMS3Dmap-web/dist/` 内的 wasm/data/js 不要手工编辑。`index.html` 提到的 `build.bat` / `serve.bat` 上游仓库中不存在（见 `plan.md` 待办）。
+- `SMS3Dmap-web` 仍是**预构建产物仓**，`dist/` 内的 wasm/data/js 不要手工编辑；C++ Web 源码与 `build.bat` / `serve.bat` 已随主仓 `Web/` 提供。
 - 历史：主仓保留上游 15 个 commit，不重写历史；整理操作都在新 commit 中。默认分支应为 `master`。
 
-## 3. 本次已完成的整理（2026-12-18）
+## 3. 已完成的整理（2026-12-18；2026-12-22 同步平台目录）
 
 - 删除不参与构建的备份目录：`_backup_20261207/`、`SMS3Dmap/备份文件夹/`、`standalone_tool/备份文件夹/`。
 - 删除编译产物与运行日志：`SMS3Dmap/新方块写入器.exe`、`standalone_tool/standalone_tool.exe`、`SMS3Dmap/log.txt`、`SMS3Dmap/dbg_move.txt`、空文件 `test.h` 和未使用的 `随机字符串.h`。
@@ -38,6 +38,7 @@
 - 补写了根 `README.md`、`tools/README.md`，新增本文件与 `plan.md`，README 顶部注明 fork 自 `lisirui-Ray/SMS3Dmap`。
 - **没有移动**运行时资源目录：`SMS3Dmap/shaders/`、`textures/`、`region/`、`freetype/`、`libiconv/`、`location.txt`、`preload_chars.txt` 均保留原路径；`include/`、`OpenGL ES/`、`SMS3Dmap/` 主工程目录也保持原位置。
 - 结构校验：脚本验证了 `.slnx`、两个 `.vcxproj` 及对应 `.filters` 中的所有 Include 路径均存在；**没有在 Windows 上实际编译**（环境没有 MSVC）。
+- 2026-12-22 同步 `Windows/`、`Android/`、`Web/`、`WeChat/` 四端平台目录，并更新 `README.md` 与 `plan.md`；本次只做拉取与文档更新，未在各平台实机构建。
 
 ## 4. 架构速查
 
@@ -56,7 +57,7 @@ SMS3Dmap/SMS3Dmap.cpp       平台入口/窗口/消息循环/主循环/多端胶
   └─ include/               json.hpp、bimap.hpp、SolTrack、solar_track
 ```
 
-- 平台入口：`SMS3Dmap.cpp` 内含 Win32 `main()`、Android `android_main()`、OHOS 桥接、Emscripten `main()`/`web_main_loop`；Android/OHOS 需要的 `AndroidOut.h`、`game-activity/*`、`ohos/*` 等头文件不在仓库内。
+- 平台入口：`SMS3Dmap.cpp` 内含 Win32 `main()`、Android `android_main()`、OHOS 桥接、Emscripten `main()`/`web_main_loop`。Android 工程已收录在 `Android/`（GameActivity + CMake）；OHOS 所需头文件/工程仍不在仓库内；Web 与微信小游戏使用各自的 `src` / `native/src` 副本。
 - 渲染：`Face_3D_renderer` 分为 opaque / cutout / translucent 三个批次；cutout 保留深度写入、关闭面剔除；半透明关闭深度写入；具体状态表见 `docs/DEVELOPMENT.md` 与 `renderAPI.h`。
 - 区块：`world_data.h` 中 `chunks_struct` 使用 LZ4 读写 `region/*.cck`（16×128×16 区块）；保存时会产生 `*(保存中)*` / `*(保存完成)*` 临时文件（已忽略）。
 - 方块：`BlockType` 枚举值直接写入存档，**只能在 `COUNT` 前追加，不能重排已有枚举值**；`block_map` 的中文名同时是 `textures/block/<中文名>.png` 的文件名；贴图必须是 **96×16**（六面横排）。新增不完整方块还要进 `entity_block` 并实现 `generate_boxes`（局部坐标 0~16，最多 10 个 Box）。
@@ -69,7 +70,7 @@ SMS3Dmap/SMS3Dmap.cpp       平台入口/窗口/消息循环/主循环/多端胶
 - 已知环境缺口（不是本次清理造成的）：
   - 仓库没有 `libiconv/lib/x64/iconv.lib`，也没有运行时 DLL（`iconv`、`freetype`、`libEGL`、`libGLESv2` 等）。干净克隆不能直接链接/启动，需要从原开发环境补齐或后续改为可复现依赖。`README.md` 已如实说明。
   - `SMS3Dmap/packages/` 不存在；本次已移除未使用的 `libcpr` 项目引用，避免 NuGet 缺失导致构建前直接报错。若以后要恢复联网功能需自行添加依赖。
-  - Android / OHOS / Emscripten 没有对应构建工程与脚本，只是同一个源码文件里的条件编译分支。
+- Android 已有 `Android/` Gradle + CMake 工程；Web 已有 `Web/` 源码与 `build.bat` / `serve.bat`；微信小游戏已有 `WeChat/` 工程与原生构建脚本。OHOS 仍没有构建工程；各端脚本中的绝对路径需按本机调整。
 - 构建入口之外没有测试、CI 或 CMake；不要把“路径检查通过”当作“已编译通过”。需要 Windows 实机验证后才能声称可构建。
 - 工具工程：`tools/tools.vcxproj`（原 `standalone_tool`）；各 `main` 通过 `ExcludedFromBuild` 切换。`tools/world_data.h` 是旧副本，已与主工程漂移；`MC地图转换程序.cpp` 与主工程原副本相同，现只保留 tools 内一份。
 - 运行时不要提交 `SMS3Dmap/log.txt`、`dbg_move.txt`、`player_data.json`、保存临时文件；`.gitignore` 已覆盖。`location.txt`、`region/*.cck` 和 `preload_chars.txt` 是仓库数据，不是缓存，不能随意忽略或移动。
@@ -120,7 +121,7 @@ SMS3Dmap/SMS3Dmap.cpp       平台入口/窗口/消息循环/主循环/多端胶
 1. `git -C /root/workspace/cosmo/SMS3Dmap-web/SMS3Dmap status` 确认工作区干净，`git remote -v` 确认为 origin=目标仓、upstream=上游。
 2. 修改源码时优先遵循 `docs/DEVELOPMENT.md` 的约定；移动任何被 `.vcxproj/.filters` 引用的文件，同时更新 XML 并跑路径校验。
 3. 小改动用 `git add`（不要 `-f` 加忽略文件），commit 信息沿用版本风格，例如 `v0.3.8.1 ...`；先 `git pull --ff-only` 或合并上游后再推。**不要强推 `master`/`gh-pages`。**
-4. 若更新 Web：先在 `SMS3Dmap-web` 更新 `index.html`/`dist/*`（需要原作者构建管线），更新 `sw.js` 的缓存名并验证；再按上面命令推 `gh-pages`、部署 Cloudflare Pages；两边用同一份静态产物。
+4. 若更新 Web：优先修改 `Web/` 并用 `Web/build.bat` 重建 `dist/*`，更新 `sw.js` 的缓存名并验证；再同步 `SMS3Dmap-web`、推 `gh-pages`、部署 Cloudflare Pages，两边使用同一份静态产物。
 5. 验证：源仓做 XML 路径检查与 `git grep` 敏感信息检查；页面用 `curl -I` / 浏览器检查 `https://sms-cosmo.github.io/SMS3Dmap/` 与 `https://sms3dmap.pages.dev/`，确认 `dist/sms3d.js`、`dist/sms3d.wasm`、`dist/sms3d.data` 都能 200 加载。
 6. Windows 构建/启动验证仍需人工完成（当前环境无 MSVC）：至少测启动、`/help`、`/setblock`、导航、`/renderdistance`、退出；不要删除 `SMS3Dmap/location.txt` 或 `region/*.cck`。
 
@@ -128,5 +129,5 @@ SMS3Dmap/SMS3Dmap.cpp       平台入口/窗口/消息循环/主循环/多端胶
 
 - 上游仓库未声明 LICENSE；字体（`simhei.ttf` / `font.ttf`）、Minecraft 风格贴图、第三方库（SolTrack 为 LGPL v3）授权待确认，公开 fork 前需原作者确认。
 - `location.txt` 含真实校园点位（办公室、班级、宿舍、校门等），公开仓库已有此数据，传播时注意隐私与授权。
-- Web 构建脚本缺失，现有 wasm 是预构建产物；主仓与 Web 版本可能漂移。
+- Web 构建脚本已随 `Web/` 收录，但资源同步脚本默认指向作者机器路径，且根工程、`Windows/` 与各端 `src` 副本可能漂移；重建后需核对版本。
 - 无测试/CI，Windows 构建依赖缺失，`tools/world_data.h` 是旧副本；详见 `plan.md`。

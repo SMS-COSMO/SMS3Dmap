@@ -1,6 +1,6 @@
 # plan.md — SMS3Dmap 整理、迁移与后续计划
 
-> 更新时间：2026-12-18（Asia/Shanghai）。配合 `agent.md` 使用；任务完成情况会随会话更新。
+> 更新时间：2026-12-22（Asia/Shanghai）。配合 `agent.md` 使用；任务完成情况会随会话更新。
 
 ## 1. 目标
 
@@ -22,6 +22,7 @@
 - [x] 创建 GitHub 仓库 `SMS-COSMO/SMS3Dmap`，配置 `origin` 指向新仓库、保留 `upstream` 指向上游。
 - [x] 创建 Cloudflare Pages 项目 `sms3dmap` 并部署当前 Web 产物；建立 GitHub Pages `gh-pages` 分支并启用 Pages。
 - [x] 用用户提供的 Cloudflare 签发令牌生成最小权限 Pages token；凭据只保存到本机权限 600 文件，未写入公开仓库。
+- [x] 2026-12-22 同步 `Windows/`、`Android/`、`Web/`、`WeChat/` 四端平台目录，并更新 `README.md` 的平台、目录结构与构建说明。
 
 ## 3. 线上信息（部署后核对）
 
@@ -55,8 +56,8 @@
 
 ### P1 — 工程与发布流程
 
-- [ ] **恢复 Web 构建管线**：`index.html` 提到的 `build.bat`、`serve.bat` 与 Emscripten 预加载清单在上游仓库缺失。需要找回脚本或重建 `emcc` 构建/预加载流程，并在 `sw.js` 每次发布时更新 `CACHE_NAME`。
-- [ ] **同步 Web 与主仓版本**：确认预构建 wasm 与主仓 `0.3.8.0` 源码一致；后续源码改动后重新构建 `dist/*`，同步 `SMS3Dmap-web` 与 `gh-pages`、Cloudflare Pages。
+- [x] **Web 构建管线源码已随仓库同步**：`Web/` 内含 `build.bat`、`serve.bat`、`src/`、`assets/` 与打包脚本；仍需把 `sync_windows_assets.py` 的默认资源路径从作者机器改到本仓 `Windows/`，并在 Windows 上实测重建。
+- [ ] **同步 Web 与主仓版本**：用 `Web/build.bat` 重建 `dist/*` 并与当前源码对齐；再同步 `SMS3Dmap-web`、`gh-pages` 与 Cloudflare Pages。
 - [ ] **工具去重**：让 `tools/tools.vcxproj` 引用主工程的 `world_data.h`，删除漂移的 `tools/world_data.h`；确认 `MC地图转换程序.cpp` 与主工程格式一致后再统一。
 - [ ] **测试与 CI**：目前仓库没有测试、CI、CMake/Makefile；可先加 Windows 构建工作流（需准备依赖）与静态路径校验，再逐步补基础回归测试。
 - [ ] **第三方清理**：`font.ttf`（5.2 MB）全代码无引用，确认后删除；检查 `tools/textures/` 旧贴图、`libcpr` 相关历史配置是否还需保留说明。
@@ -69,7 +70,7 @@
 - [ ] 摩尔纹、面远近渲染顺序、视线内区块优先加载。
 - [ ] 效果指令完善；`/effect` 已有基础实现，后续补齐效果类型/交互。
 - [ ] 导航用时预估；遮阳模式（代码暂用避雨代替）。
-- [ ] Android / OHOS 平台适配（目前仅条件编译源码，没有构建工程；OHOS 的分享/本地文件导入未接入）。
+- [ ] Android / OHOS 平台适配：`Android/` 已收录 Gradle + CMake 工程，可在 Android Studio 继续验证；OHOS 仍只有条件编译代码，没有构建工程，分享/本地文件导入未接入。
 - [ ] 文字渲染问题与 UI 迭代。
 - [ ] 地图转换程序完善与 UI 界面。
 
@@ -77,6 +78,7 @@
 
 - **禁止批量转码**：核心 C++ 源码多为 GBK，文档为 UTF-8，`.rc` 为 UTF-16LE；批量转码会导致 MSVC 中文字面量/路径损坏。
 - **运行时 cwd**：所有游戏资源按进程工作目录读取；必须从 `SMS3Dmap/` 启动（不是 exe 目录）。移动资源目录需要同步改代码和工程引用，当前不建议做路径重构。
+- **平台副本**：根 `SMS3Dmap/`、`Windows/`、`Web/src`、`Android/app/src/main/cpp`、`WeChat/native/src` 是共享代码副本；修改一端后要同步，避免版本漂移。
 - **二进制数据**：`SMS3Dmap/region/*.cck` 为世界数据本体；`SMS3Dmap/location.txt` 为点位基线；不要当缓存忽略。`BlockType` 枚举顺序不可改。
 - **隐私**：`location.txt` 含真实校园点位；`log.txt`、`player_data.json` 已退出跟踪；不要在公开渠道粘贴日志或玩家存档。
 - **密钥**：真实 token 只放本机 600 权限文件（`/root/.cache/sms3d/`，见 `agent.md`）；公开文档只写名称、权限、过期时间与存放路径。用户要求把 token 写进 agent.md 时，应说明泄露风险并拒绝把明文写进 git。
@@ -87,5 +89,5 @@
 1. 读 `agent.md` 第 2–3 节与第 7 节，确认本地仓库、远端、凭据路径和线上状态。
 2. 看 `git -C /root/workspace/cosmo/SMS3Dmap-web/SMS3Dmap status`、`git remote -v`、`git log --oneline -3`。
 3. 选一个上面的待办，先查是否已有对应修改；修改后按 `agent.md` 第 8 节流程验证和发布。
-4. 如需部署 Web，先确认 `SMS3Dmap-web/` 的产物是否与源码版本匹配；不要直接改 `dist/` 二进制。
+4. 如需部署 Web，优先用 `Web/build.bat` 重建产物；`SMS3Dmap-web/` 仍是发布产物检出，不要直接改 `dist/` 二进制。
 5. 结束时更新本文件的复选框与 `agent.md` 的“当前结论/已做整理”即可。
