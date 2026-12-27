@@ -1020,9 +1020,10 @@ struct player_data {
     float vy=0;
     bool w_pressing=0,a_pressing=0,s_pressing=0,d_pressing=0,space_pressing=0,shift_pressing=0;
     // 访客模式“双击跳跃时飞行”运行时状态（不写入存档）
-    bool visitor_flight=false; // 当前处于双击跳跃后的飞行状态；触地、关闭设置或切换模式时取消
-    bool visitor_jump_used=false; // 本次离地后是否已跳过一次（用于识别双击跳跃）
+    bool visitor_flight=false; // 当前处于双击跳跃切换的飞行状态；触地、关闭设置或切换模式时取消
+    bool visitor_jump_valid=false; // 上一次跳跃按下是否可作为 0.25 秒双击窗口的起点
     bool visitor_on_ground=false; // 上一帧控制更新后是否接触地面
+    chrono::steady_clock::time_point visitor_last_jump_press; // 上一次跳跃按下的时刻
     float advance,lateral;//前进分量与横移分量
     /// <summary>
     /// 鼠标滚轮待消费量，单位：Win32 原始 delta（一格 = WHEEL_DELTA = 120，向前为正）。
@@ -1254,7 +1255,7 @@ struct Stage{
         bool Chinese_numerical_mapping=true;//中文数字映射
         bool allow_diagonal_movement=true;//允许导航寻路走对角线
         bool sneak_to_floor=false;//潜行时回到地面
-        bool double_jump_flight=false;//双击跳跃时飞行（访客模式双击跳跃后关闭重力，触地取消）
+        bool double_jump_flight=false;//双击跳跃时飞行（访客模式 0.25 秒内双击跳跃切换飞行，触地取消）
         bool enhanced=true; // 实验版校园材质、环境光和植被
         bool smooth_edges=false;
         bool sky_follow_time=true;//天空颜色是否跟随当前时间：关闭后天空固定为晴天极浅天蓝色
@@ -1488,7 +1489,7 @@ inline User_Data user_data;
 inline void player_data::init() {
     user_data.load();   // 文件不存在或损坏时保持默认值
     visitor_flight=false;
-    visitor_jump_used=false;
+    visitor_jump_valid=false;
     visitor_on_ground=false;
     if(mode==gamemode::visitor) sight_height=1.62;
     else sight_height=0.14;
@@ -1496,24 +1497,39 @@ inline void player_data::init() {
 
 /// <summary>
 /// 处理一次跳跃键按下（仅在按下边沿调用）。
-/// 访客模式开启“双击跳跃时飞行”后：第一次跳跃仍为普通跳跃；
-/// 离地后再次按下跳跃进入飞行状态，取消重力，之后按住跳跃上升。
+/// 访客模式开启“双击跳跃时飞行”后：0.25 秒内连续两次按下跳跃切换飞行状态；
+/// 未飞行时仍执行普通跳跃，飞行中再次双击则结束飞行；按住跳跃用于飞行上升。
 /// </summary>
 inline void player_jump_press(){
     if(player.mode==gamemode::visitor && !player.free_camera){
-        if(player.visitor_flight) return; // 飞行中按住跳跃用于上升，不再叠加跳跃冲量
-        if(stage.settings.double_jump_flight && player.visitor_jump_used && !player.visitor_on_ground){
-            player.visitor_flight=true;
-            player.visitor_jump_used=true;
-            player.vy=0;
-            if(!stage.settings.sneak_to_floor){
-                player.shift_pressing=0;
-                sight_height=1.62f;
+        if(stage.settings.double_jump_flight){
+            const auto now=chrono::steady_clock::now();
+            if(player.visitor_jump_valid &&
+               now-player.visitor_last_jump_press<=chrono::milliseconds(250)){
+                player.visitor_jump_valid=false;
+                if(player.visitor_flight){
+                    // 飞行中再次双击跳跃：结束飞行，恢复正常重力
+                    player.visitor_flight=false;
+                    player.vy=0;
+                }else{
+                    // 未飞行时双击跳跃：进入飞行，关闭重力
+                    player.visitor_flight=true;
+                    player.vy=0;
+                    if(!stage.settings.sneak_to_floor){
+                        player.shift_pressing=0;
+                        sight_height=1.62f;
+                    }
+                }
+                return;
             }
-            return;
+            player.visitor_last_jump_press=now;
+            player.visitor_jump_valid=true;
+            if(player.visitor_flight) return; // 飞行中按住跳跃用于上升，不叠加跳跃冲量
+        }else{
+            player.visitor_flight=false;
+            player.visitor_jump_valid=false;
         }
         player.vy=8.4+player[Effect::jump_boost]*2;
-        if(stage.settings.double_jump_flight) player.visitor_jump_used=true;
     }
     else{
         player.vy=8.4+player[Effect::jump_boost]*2;
@@ -3993,9 +4009,9 @@ void control() {
         }
     }
 
-    // 访客双击跳跃飞行：每帧更新接地状态，触地、关闭设置或离开访客模式时取消
+    // 访客双击跳跃飞行：每帧更新接地状态；触地、关闭设置或离开访客模式时取消飞行
     if(player.mode==gamemode::visitor && !player.free_camera &&
-       (stage.settings.double_jump_flight || player.visitor_flight || player.visitor_jump_used)){
+       (stage.settings.double_jump_flight || player.visitor_flight)){
         player.visitor_on_ground=player_standing_on_ground();
         if(player.visitor_on_ground || !stage.settings.double_jump_flight){
             // 下降键在飞行中承担“按住下降”，落地后清除它，避免沿用为潜行状态
@@ -4004,12 +4020,12 @@ void control() {
                 sight_height=1.62f;
             }
             player.visitor_flight=false;
-            player.visitor_jump_used=false;
+            if(!stage.settings.double_jump_flight) player.visitor_jump_valid=false;
         }
     }
     else if(player.mode!=gamemode::visitor || player.free_camera){
         player.visitor_flight=false;
-        player.visitor_jump_used=false;
+        player.visitor_jump_valid=false;
         player.visitor_on_ground=false;
     }
 }

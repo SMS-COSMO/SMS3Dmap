@@ -5224,7 +5224,7 @@ public:
             },{false,true}});
 #endif
 
-        // 双击跳跃时飞行：访客模式双击跳跃后关闭重力，触地或关闭该设置时取消
+        // 双击跳跃时飞行：访客模式 0.25 秒内双击跳跃切换飞行，触地或关闭该设置时取消
         add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"双击跳跃时飞行","",stage.settings.double_jump_flight,
             [](){return window_height/2-pad*8-height*3+stage.settings.roll_y-basic_setting_UI<>::total_height()*7.5;},
             [](){},{false,true}});
