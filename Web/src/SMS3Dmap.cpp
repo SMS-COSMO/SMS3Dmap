@@ -2206,7 +2206,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* web_debug_state(){
         +" thermal="+i_s(g_webThermalFloor)
         +" time_day="+to_string(stage.world.daylight_time%24000)
         +" time_game="+to_string(stage.world.game_time)
-        +" time_custom="+i_s(stage.world.time_override?1:0);
+        +" time_custom="+i_s(stage.world.time_override?1:0)
+        +" flight="+i_s(player.visitor_flight?1:0)
+        +" jump_valid="+i_s(player.visitor_jump_valid?1:0)
+        +" on_ground="+i_s(player.visitor_on_ground?1:0)
+        +" vy="+f_s(player.vy,3)
+        +" double_jump="+i_s(stage.settings.double_jump_flight?1:0);
 #else
     buffer="chunks="+i_s((int)ChunksFaces.calculated.size())
         +" faces="+i_s((int)total)
