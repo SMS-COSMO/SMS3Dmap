@@ -20,6 +20,10 @@
     {
       "name": "pkgf3",
       "root": "pkgf3/"
+    },
+    {
+      "name": "pkgc",
+      "root": "pkgc/"
     }
   ],
   "permission": {

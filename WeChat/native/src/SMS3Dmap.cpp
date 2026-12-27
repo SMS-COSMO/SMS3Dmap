@@ -5,6 +5,9 @@
 // 详见 concurrency.h。
 //#define SMS_NO_THREADS
 #include<cstdlib>
+#ifdef SMS_IOS
+#include <sys/utsname.h>
+#endif
 #include<stdexcept>
 #include"renderAPI.h"
 #if defined(__OHOS__)
@@ -13,7 +16,7 @@
 #include<iostream>
 //#include"test.h"
 using namespace std;
-#if !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__) && !defined(SMS_IOS)
 // EGL 相关全局状态（wasm 不使用：上下文由 JS 画布创建）
 EGLDisplay display=EGL_NO_DISPLAY;
 EGLSurface surface=EGL_NO_SURFACE;
@@ -66,7 +69,7 @@ struct General_Processor{
 #if defined(_WIN32)||defined(SMS_WEB)//挖掘鼠标指向的方块
             auto block_pos=point_block(vec3(player.camera_position)+vec3{0,sight_height,0},player.direction,0,0);
             if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
-#elif defined(__ANDROID__)||defined(__OHOS__)//将鼠标指向的方块设置为方块
+#elif defined(__ANDROID__)||defined(__OHOS__)||defined(SMS_IOS)//将鼠标指向的方块设置为方块
             auto block_pos=point_block(vec3(player.camera_position)+vec3{0,sight_height,0},player.direction,1,0);
             if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
 #endif
@@ -94,13 +97,13 @@ struct General_Processor{
 #if defined(_WIN32)||defined(SMS_WEB)//将鼠标指向的方块设置为方块
         auto block_pos=point_block(vec3(player.camera_position)+vec3{0,sight_height,0},player.direction,1,0);
         if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
-#elif defined(__ANDROID__)||defined(__OHOS__)// 挖掘鼠标指向的方块
+#elif defined(__ANDROID__)||defined(__OHOS__)||defined(SMS_IOS)// 挖掘鼠标指向的方块
         auto block_pos=point_block(vec3(player.camera_position)+vec3{0,sight_height,0},player.direction,0,0);
         if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
 #endif
     }
 }gp;
-#if !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__) && !defined(SMS_IOS)
 // EGL 初始化工具（桌面/Android/OHOS 使用；wasm 由 JS 侧直接建 WebGL2 上下文）
 /// <summary>
 /// 取得并初始化一个可用的 EGLDisplay
@@ -297,7 +300,7 @@ void EGL_destroy() {
     surface=EGL_NO_SURFACE;
     context=EGL_NO_CONTEXT;
 }
-#endif // !__EMSCRIPTEN__
+#endif // !__EMSCRIPTEN__ && !SMS_IOS
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -620,6 +623,445 @@ int main(){
 #endif
     }
 }
+#elif defined(SMS_IOS)
+
+// iOS 由 GLKViewController 在主线程驱动；EAGLContext 与 drawable 由原生层持有。
+namespace {
+std::atomic<bool> g_ios_active{true};
+std::atomic<bool> g_ios_ready{false};
+std::atomic<int> g_ios_width{0};
+std::atomic<int> g_ios_height{0};
+std::string g_ios_error;
+sms::mutex g_ios_touch_mutex;
+
+struct IOSPendingTouch {
+    int action=0;
+    int changed=0;
+    vector<SMS3DTouchPoint> points;
+};
+vector<IOSPendingTouch> g_ios_touches;
+bool g_ios_short_press[64]={};
+
+std::atomic<bool> g_ios_text_active{false};
+std::atomic<uint32_t> g_ios_text_revision{0};
+std::atomic<uint32_t> g_ios_keyboard_request{0};
+sms::mutex g_ios_text_mutex;
+std::string g_ios_text_mirror;
+
+enum class IOSTextOpType { SetText,Submit,Cancel };
+struct IOSTextOp {
+    IOSTextOpType type;
+    std::string text;
+    int cursor=0;
+};
+sms::mutex g_ios_text_op_mutex;
+vector<IOSTextOp> g_ios_text_ops;
+
+ivec2 IOSToInternal(float x,float y) {
+    return ivec2(int(x-window_width/2.0f),int(window_height/2.0f-y));
+}
+
+void IOSApplyTouch(const IOSPendingTouch& touch) {
+    if(touch.points.empty())return;
+    int changed=touch.changed;
+    if(changed<0||changed>=int(touch.points.size()))changed=0;
+    const auto& point=touch.points[changed];
+    switch(touch.action) {
+    case SMS3DTouchDown: {
+        const ivec2 pos=IOSToInternal(point.x,point.y);
+        if(unsigned(point.id)<64)g_ios_short_press[point.id]=true;
+        player.ms[point.id]={true,chrono::steady_clock::now(),pos,pos};
+        break;
+    }
+    case SMS3DTouchMove:
+        for(const auto& p:touch.points) {
+            auto it=player.ms.find(p.id);
+            if(it!=player.ms.end())it->second.this_pos=IOSToInternal(p.x,p.y);
+        }
+        break;
+    case SMS3DTouchUp: {
+        auto it=player.ms.find(point.id);
+        if(it==player.ms.end())return;
+        const auto duration=chrono::duration<double>(chrono::steady_clock::now()-it->second.downTime).count();
+        const auto start=it->second.last_pos;
+        const auto end=IOSToInternal(point.x,point.y);
+        const bool tap=abs(end.x-start.x)<=max(5,window_height/74)&&abs(end.y-start.y)<=max(5,window_height/74);
+        it->second.pressing=false;
+        if(stage.page==Page::world&&!stage.input.on&&!stage.world.message.wait()&&
+           !stage.error.wait()&&slip_UI.in(start)){
+            if(unsigned(point.id)<64 && g_ios_short_press[point.id] && tap)slip_UI.click(start);
+        }else if(tap){
+            if(duration<0.3)gp.first_click(start);
+            else gp.second_click();
+        }
+        if(unsigned(point.id)<64)g_ios_short_press[point.id]=false;
+        break;
+    }
+    case SMS3DTouchCancel:
+        player.ms.clear();
+        player.ms[0]={};
+        player.ms[1]={};
+        player.lateral=player.advance=0;
+        break;
+    default:break;
+    }
+}
+
+void IOSApplyTouches() {
+    vector<IOSPendingTouch> batch;
+    {
+        lock_guard<sms::mutex> lock(g_ios_touch_mutex);
+        batch.swap(g_ios_touches);
+    }
+    for(const auto& touch:batch)IOSApplyTouch(touch);
+    for(auto& shortPress:g_ios_short_press)shortPress=false;
+}
+
+size_t IOSUtf8CodepointCount(const string& text) {
+    try { return convert_encoding<u32string>(text,UTF_8,UTF_32).size(); }
+    catch(...) { return text.size(); }
+}
+
+void IOSRefreshTextMirror() {
+    lock_guard<sms::mutex> lock(g_ios_text_mutex);
+    g_ios_text_mirror=stage.input.read();
+}
+
+void IOSApplyText() {
+    vector<IOSTextOp> ops;
+    {
+        lock_guard<sms::mutex> lock(g_ios_text_op_mutex);
+        ops.swap(g_ios_text_ops);
+    }
+    for(const auto& op:ops) {
+        if(!stage.input.on.load())continue;
+        switch(op.type) {
+        case IOSTextOpType::SetText:
+            if(stage.input.content==nullptr)break;
+            stage.input.write(op.text);
+            stage.input.cursor=IOSUtf8CodepointCount(op.text.substr(0,clamp<int>(op.cursor,0,op.text.size())));
+            break;
+        case IOSTextOpType::Submit: {
+            string text=stage.input.read();
+            while(!text.empty()&&(text.back()=='\n'||text.back()=='\r'))text.pop_back();
+            if(stage.page==Page::world) {
+                try { command_compliter(text); }
+                catch(const exception& e) {
+                    stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error});
+                }
+            }
+            end_text_input(stage.page==Page::world);
+            break;
+        }
+        case IOSTextOpType::Cancel:
+            end_text_input(true);
+            break;
+        }
+        if(stage.input.on.load())IOSRefreshTextMirror();
+    }
+}
+} // namespace
+
+void set_text_input(string text,Encoding encoding) {
+    if(stage.input.content==nullptr)return;
+    text=convert_encoding(text,encoding,UTF_8);
+    stage.input.write(text);
+    stage.input.cursor=IOSUtf8CodepointCount(text);
+    IOSRefreshTextMirror();
+    g_ios_text_revision.fetch_add(1);
+}
+
+void start_text_input(string* content) {
+    iosControls.reset();
+    if(stage.page==Page::search)stage.search.roll_vy=0;
+    const bool was_active=stage.input.on.load();
+    const bool rebind=content!=nullptr;
+    if(rebind) {
+        stage.input.content=content;
+        set_text_input(*content,UTF_8);
+    }
+    else if(stage.input.content==nullptr)throw runtime_error("错误：在未绑定输入文本时尝试开始输入");
+    stage.input.on=true;
+    g_ios_text_active.store(true);
+    if(!was_active||rebind) {
+        IOSRefreshTextMirror();
+        g_ios_text_revision.fetch_add(1);
+    }
+    g_ios_keyboard_request.fetch_add(1);
+}
+
+void clear_text_input() {
+    stage.input.write("");
+    stage.input.cursor=0;
+    IOSRefreshTextMirror();
+    g_ios_text_revision.fetch_add(1);
+}
+
+void end_text_input(bool clear) {
+    if(clear)clear_text_input();
+    stage.input.on=false;
+    stage.input.content=nullptr;
+    stage.input.cursor=0;
+    g_ios_text_active.store(false);
+    IOSRefreshTextMirror();
+    g_ios_text_revision.fetch_add(1);
+}
+
+void renderFrame(bool interact) {
+    const int width=g_ios_width.load();
+    const int height=g_ios_height.load();
+    if(width<=0||height<=0)return;
+    window_width=width;
+    window_height=height;
+    aspect=float(width)/height;
+    Draw(interact);
+}
+
+extern "C" {
+
+void SMS3DSetPaths(const char* resourcePath,const char* documentsPath) {
+    g_bundle_path=resourcePath?resourcePath:"";
+    g_path=documentsPath?documentsPath:"";
+    g_epath=documentsPath?documentsPath:"";
+    std::error_code ec;
+    fs::create_directories(g_path,ec);
+}
+
+bool SMS3DStart(int width,int height) {
+    if(g_ios_ready.load()) {
+        SMS3DResize(width,height);
+        return true;
+    }
+    g_ios_error.clear();
+    g_ios_width.store(width);
+    g_ios_height.store(height);
+    try {
+        player.init();
+        window_width=width;
+        window_height=height;
+        aspect=float(width)/height;
+        glViewport(0,0,width,height);
+        // Apple 的 OpenGL ES 实现最高为 3.0，强制走 TriVBO 回退路径。
+        GLES_minor_version=0;
+        player.vy=0;
+        if(!fs::exists(ePath("player_data.json")))player.position=world_spawn;
+        Init();
+        struct utsname hardware{};
+        frameBudget.configure(uname(&hardware)==0 && string(hardware.machine)=="iPhone13,4",
+                              stage.settings.smooth_edges);
+        g_ios_active.store(true);
+        g_ios_ready.store(true);
+        const GLubyte* version=glGetString(GL_VERSION);
+        LOGI("SMS3Dmap iOS initialized: %s",version?reinterpret_cast<const char*>(version):"unknown");
+        return true;
+    }
+    catch(const exception& e) {
+        g_ios_error=e.what();
+        LOGE("SMS3Dmap iOS initialization failed: %s",g_ios_error.c_str());
+    }
+    catch(...) {
+        g_ios_error="未知初始化错误";
+        LOGE("SMS3Dmap iOS initialization failed with an unknown error");
+    }
+    g_ios_ready.store(false);
+    return false;
+}
+
+void SMS3DStop(void) {
+    SMS3DSetActive(false);
+    g_ios_ready.store(false);
+}
+
+void SMS3DSetActive(bool active) {
+    g_ios_active.store(active);
+    frameBudget.resetWindow();
+    if(!active) {
+        iosControls.reset();
+        {
+            lock_guard<sms::mutex> lock(g_ios_touch_mutex);
+            g_ios_touches.clear();
+        }
+        IOSPendingTouch cancel;
+        cancel.action=SMS3DTouchCancel;
+        cancel.points.push_back({0,0,0});
+        IOSApplyTouch(cancel);
+        if(g_ios_ready.load()) {
+            user_data.save();
+            chunks.save();
+        }
+    }
+}
+
+void SMS3DResize(int width,int height) {
+    g_ios_width.store(width);
+    g_ios_height.store(height);
+}
+
+static bool IOSCanPlay(){
+    return g_ios_active.load()&&g_ios_ready.load()&&stage.page==Page::world&&
+        !stage.input.on&&!stage.error.wait()&&!stage.world.message.wait();
+}
+bool SMS3DPhysicalKey(int usage,bool down){
+    return iosControls.key(usage,down,IOSCanPlay());
+}
+void SMS3DReleaseKeys(void){iosControls.reset();}
+// Time completed GLKit draw callbacks on the phone. Do not log typed text or player position.
+static void IOSMeasureFrame(){
+    using Clock=chrono::steady_clock;
+    static auto last=Clock::now();
+    static double elapsed=0,slowest=0;
+    static int frames=0,late=0,samples=0;
+    if(samples>=20)return;
+    const auto now=Clock::now();
+    double seconds=chrono::duration<double>(now-last).count();
+    last=now;
+    if(stage.page!=Page::world || seconds>1.0 || seconds<=0){
+        elapsed=slowest=0;frames=late=0;
+        return;
+    }
+    ++frames;
+    if(seconds>.025)++late;
+    elapsed+=seconds;
+    slowest=max(slowest,seconds);
+    if(elapsed>=3.){
+        char info[176];
+        snprintf(info,sizeof(info),"B10 frames sample=%d fps=%.2f over25ms=%d/%d maxMs=%.1f level=%d enhanced=%d tuned=1",
+                 ++samples,frames/elapsed,late,frames,1000.*slowest,frameBudget.level,int(stage.settings.enhanced));
+        Log(info);
+        elapsed=slowest=0;frames=late=0;
+    }
+}
+// Opt-in USB developer test. Never submit text, touch the map or change any setting.
+// Ordinary launches do not set this environment variable. Real input aborts the test.
+static void IOSVerifyInput(){
+    static int frame=getenv("SMS_VERIFY_B10_INPUT")?0:-1;
+    if(frame<0)return;
+    if(!g_ios_active.load()||stage.error.wait()||stage.world.message.wait()||
+       stage.world.navigating||iosControls.held||stage.page==Page::settings||
+       (frame<120 && !IOSCanPlay())){frame=-1;return;}
+    for(const auto& item:player.ms)if(item.second.pressing){frame=-1;return;}
+    static float start=0,peak=0;
+    static bool canJump=false;
+    if(++frame==45){
+        canJump=player.mode==gamemode::visitor&&!player.free_camera&&!player.visitor_flight&&player_standing_on_ground();
+        if(canJump){
+            start=peak=player.y;
+            SMS3DPhysicalKey(0x2c,true);SMS3DPhysicalKey(0x2c,false);
+        }
+    }
+    if(frame>45 && frame<=120 && canJump)peak=max(peak,player.y);
+    if(frame==120){
+        char status[120];
+        snprintf(status,sizeof(status),"B10 input jump=%d rise=%.3f landed=%d",int(canJump),
+                 peak-start,int(canJump&&fabs(player.y-start)<.02f));
+        Log(status);
+        // Hit only the existing search widget, even in creative mode.
+        click_UI.interact({window_width*3/8,window_height/2-2*click_UI.pad-click_UI.height/2});
+    }else if(frame>120){
+        if(stage.page!=Page::search||!stage.input.on||!stage.input.read().empty()){
+            Log("B10 input interrupted");frame=-1;return;
+        }
+        if(frame==245){
+            bool blocked=!SMS3DPhysicalKey(0x2c,true);
+            SMS3DPhysicalKey(0x2c,false);
+            char status[110];
+            snprintf(status,sizeof(status),"B10 input search=1 keyboardHeight=%d blocked=%d",
+                     int(stage.keyboardHeight.load()),int(blocked));
+            Log(status);
+            end_text_input(false);
+            stage.page=Page::world;
+            frame=-1;
+        }
+    }
+}
+void SMS3DRender(void) {
+    if(!g_ios_ready.load()||!g_ios_active.load())return;
+    IOSApplyText();
+    IOSApplyTouches();
+    if(!IOSCanPlay())iosControls.reset();
+    renderFrame(true);
+    IOSMeasureFrame();
+    IOSVerifyInput();
+}
+
+bool SMS3DIsReady(void) {
+    return g_ios_ready.load();
+}
+
+void SMS3DFrameTick(double seconds,int thermalFloor){
+    if(g_ios_active.load() && stage.page==Page::world && stage.settings.enhanced)
+        frameBudget.tick(seconds,clamp(thermalFloor,0,3),stage.settings.smooth_edges);
+}
+bool SMS3DSmoothEdges(void) {
+    return g_ios_ready.load() && stage.settings.enhanced && stage.settings.smooth_edges && frameBudget.level==0;
+}
+
+void SMS3DDisableSmoothEdges(void) {
+    stage.settings.smooth_edges=false;
+}
+
+const char* SMS3DLastError(void) {
+    return g_ios_error.c_str();
+}
+
+void SMS3DTouch(int action,int changedIndex,const SMS3DTouchPoint* points,int count) {
+    if(points==nullptr||count<=0||!g_ios_ready.load())return;
+    IOSPendingTouch touch;
+    touch.action=action;
+    touch.changed=changedIndex;
+    touch.points.assign(points,points+count);
+    lock_guard<sms::mutex> lock(g_ios_touch_mutex);
+    if(g_ios_touches.size()>64)g_ios_touches.erase(g_ios_touches.begin());
+    g_ios_touches.push_back(std::move(touch));
+}
+
+bool SMS3DTextInputActive(void) {
+    return g_ios_text_active.load();
+}
+
+uint32_t SMS3DTextInputRevision(void) {
+    return g_ios_text_revision.load();
+}
+
+uint32_t SMS3DTextInputKeyboardRequest(void) {
+    return g_ios_keyboard_request.load();
+}
+
+const char* SMS3DTextInputText(void) {
+    static thread_local string text;
+    {
+        lock_guard<sms::mutex> lock(g_ios_text_mutex);
+        text=g_ios_text_mirror;
+    }
+    return text.c_str();
+}
+
+void SMS3DTextInputUpdate(const char* utf8Text,int cursorByteOffset) {
+    if(!g_ios_text_active.load())return;
+    IOSTextOp op{IOSTextOpType::SetText,utf8Text?utf8Text:"",cursorByteOffset};
+    lock_guard<sms::mutex> lock(g_ios_text_op_mutex);
+    if(g_ios_text_ops.size()>32)g_ios_text_ops.erase(g_ios_text_ops.begin());
+    g_ios_text_ops.push_back(std::move(op));
+}
+
+void SMS3DTextInputSubmit(void) {
+    if(!g_ios_text_active.load())return;
+    lock_guard<sms::mutex> lock(g_ios_text_op_mutex);
+    g_ios_text_ops.push_back({IOSTextOpType::Submit,{},{}});
+}
+
+void SMS3DTextInputCancel(void) {
+    if(!g_ios_text_active.load())return;
+    lock_guard<sms::mutex> lock(g_ios_text_op_mutex);
+    g_ios_text_ops.push_back({IOSTextOpType::Cancel,{},{}});
+}
+
+void SMS3DSetKeyboardHeight(int height) {
+    stage.keyboardHeight.store(height);
+}
+
+} // extern "C"
+
 #elif defined(__OHOS__)
 
 // ===================== HarmonyOS 入口 =====================
@@ -1635,15 +2077,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE void web_text_submit(){
     if(!stage.input.on)return;
     string text=stage.input.read();
     while(!text.empty()&&(text.back()=='\n'||text.back()=='\r'))text.pop_back();
-    bool cmd=true;
     try{
-        if(stage.page==Page::world)cmd=command_compliter(text);
+        if(stage.page==Page::world)command_compliter(text);
     }
     catch(const exception& e){
         stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error});
     }
-    if(stage.page==Page::world&&!cmd)
-        stage.world.message.set("目前不支持聊天，只支持部分指令，同MC，但省略target参数。可输入/help获取帮助","提示",{Config::confirm});
     end_text_input(stage.page==Page::world);
 }
 extern "C" EMSCRIPTEN_KEEPALIVE void web_text_cancel(){

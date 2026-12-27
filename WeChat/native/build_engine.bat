@@ -17,6 +17,7 @@ call em++ -std=c++20 -O2 -fexceptions -DSMS_NO_THREADS -DSMS_WECHAT_GAME=1 ^
   -sEXIT_RUNTIME=0 -sENVIRONMENT=web -sASSERTIONS=1 ^
   -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS -sMODULARIZE=1 -sEXPORT_NAME=createSMS3D -sEXPORT_ES6=0 ^
   -I src -I src\include -I "%FT%\include" ^
+  -lz ^
   -o ..\wasm\sms3dmap.js ^
   src\SMS3Dmap.cpp src\smol-atlas.cpp src\include\solar_track.cpp ^
   build\obj\lz4.o build\obj\SolTrack.o build\obj\LzmaDec.o ^

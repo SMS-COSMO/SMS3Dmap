@@ -12,7 +12,7 @@ import os, json, shutil
 
 ROOT = r'C:\project\WeChatProjects\SMS3Dmap'
 SRC = r'C:\project\Visual_Studio\深中3D导航地图\SMS3Dmap'
-SUBS = ['pkgra', 'pkgf1', 'pkgf2', 'pkgf3']
+SUBS = ['pkgra', 'pkgf1', 'pkgf2', 'pkgf3', 'pkgc']
 
 for n in SUBS:
     d = os.path.join(ROOT, n)
@@ -25,6 +25,22 @@ names = sorted(os.listdir(os.path.join(SRC, 'region')))
 for n in names:
     shutil.copy2(os.path.join(SRC, 'region', n), os.path.join(ROOT, 'pkgra', n + '.png'))
 print('region:', len(names))
+
+# B10 campus materials/lighting/geometries: 31 MB, put into a dedicated flat subpackage pkgc.
+campus_src = os.path.join(SRC, 'textures', 'campus')
+campus_entries = []
+if os.path.isdir(campus_src):
+    for fn in sorted(os.listdir(campus_src)):
+        fp = os.path.join(campus_src, fn)
+        if not os.path.isfile(fp): continue
+        dstn = fn + '.png'
+        shutil.copy2(fp, os.path.join(ROOT, 'pkgc', dstn))
+        campus_entries.append(['textures/campus/' + fn, 'pkgc/' + dstn])
+    print('campus:', len(campus_entries))
+# sync_assets.py mirrored textures/campus with .png names into the main package; remove that copy.
+root_campus = os.path.join(ROOT, 'textures', 'campus')
+if os.path.isdir(root_campus):
+    shutil.rmtree(root_campus)
 
 import lzma
 data = open(os.path.join(SRC, 'freetype', 'simhei.ttf'), 'rb').read()
@@ -48,6 +64,7 @@ for root, _dirs, fs in os.walk(os.path.join(ROOT, 'textures')):
     for fn in sorted(fs):
         rel = os.path.relpath(os.path.join(root, fn), ROOT).replace('\\', '/')
         files.append([rel, rel])
+files.extend(campus_entries)
 for f in ['preload_chars.txt', 'location.txt', 'location_anchors.json']:
     files.append([f, f + '.png'])
 for n in names:

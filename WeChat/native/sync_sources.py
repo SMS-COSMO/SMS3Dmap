@@ -19,6 +19,10 @@ FILES = [
     'SMS3Dmap.cpp',
     'renderAPI.h',
     'world_data.h',
+    'CampusLight.h',
+    'FrameBudget.h',
+    'SceneTarget.h',
+    'IOSControls.h',
     'concurrency.h',
     'NAVIGATION.h',
     'MVP.h',
@@ -92,6 +96,16 @@ def main() -> int:
                 src = os.path.join(root, fn)
                 rel = os.path.relpath(src, os.path.dirname(src_dir))
                 total += copy_one(src, os.path.join(DST, rel))
+    # WeChat (__EMSCRIPTEN__ without SMS_WEB) has no loadAsset(); CampusLight must use the ifstream fallback.
+    cl = os.path.join(DST, 'CampusLight.h')
+    if os.path.isfile(cl):
+        t = open(cl, 'r', encoding='utf-8').read()
+        t = t.replace('#if defined(SMS_IOS) || defined(__ANDROID__) || defined(__OHOS__) || defined(__EMSCRIPTEN__)',
+                      '#if defined(SMS_IOS) || defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_WEB)')
+        # WebGL2 requires INVALIDATE_BUFFER/INVALIDATE_RANGE on glMapBufferRange; B10 used WRITE_BIT only (iOS native).
+        t = t.replace('glMapBufferRange(GL_ARRAY_BUFFER,0,size,GL_MAP_WRITE_BIT)',
+                      'glMapBufferRange(GL_ARRAY_BUFFER,0,size,GL_MAP_WRITE_BIT|GL_MAP_INVALIDATE_BUFFER_BIT)')
+        open(cl, 'w', encoding='utf-8', newline='').write(t)
     print('同步完成: %d 个文件, %.2f MB -> %s' % (
         len(FILES) - len(missing), total / 1024 / 1024, DST))
     if missing:
