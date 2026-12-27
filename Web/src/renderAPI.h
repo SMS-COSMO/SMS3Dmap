@@ -4256,6 +4256,12 @@ public:
             return contains(pos,center-dim/2,center+dim/2);
         },[&](Position&){
             vec3 pos=player.position; pos.y=floor(pos.y);
+            // 站在楼梯、半砖等不完整方块上时，floor(y) 会落在该方块内部：先离开当前接触的碰撞体，
+            // 这一步只回到当前楼层的地面，不应把它当作上一层楼。
+            if(contact(pos)){
+                while(pos.y<128-Ydelta&&contact(pos))pos.y++;
+            }
+            // 再从当前地面之上寻找下一层碰撞的楼板/台阶，并向上越过该层。
             while(pos.y<128-Ydelta&&!contact(pos))pos.y++;
             if(pos.y>=128-Ydelta){
                 stage.world.message.set("没有更上的楼层","错误",{Config::confirm,Config::consistent});
