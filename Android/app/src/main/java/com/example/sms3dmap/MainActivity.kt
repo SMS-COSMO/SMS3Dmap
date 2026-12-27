@@ -231,6 +231,17 @@ class MainActivity : GameActivity() {
         }
     }
 
+    // ===== B10 动态分辨率：Android 热状态/省电模式（0=正常 … 3=临界） =====
+    fun getThermalFloor(): Int {
+        val power = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        val status = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q)
+            power.currentThermalStatus else android.os.PowerManager.THERMAL_STATUS_NONE
+        if (status >= android.os.PowerManager.THERMAL_STATUS_CRITICAL) return 3
+        if (status >= android.os.PowerManager.THERMAL_STATUS_SEVERE) return 2
+        if (status >= android.os.PowerManager.THERMAL_STATUS_MODERATE) return 1
+        return if (power.isPowerSaveMode) 1 else 0
+    }
+
     // ===== 定位（LocationManager，不依赖 Google Play 服务） =====
     @Volatile private var lastLocation: android.location.Location? = null
     private var locationListening = false

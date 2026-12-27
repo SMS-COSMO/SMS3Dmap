@@ -1,6 +1,10 @@
 #pragma once
 //#include"esUtil.h"
-#if defined(__EMSCRIPTEN__)
+#if defined(SMS_IOS)
+#include <OpenGLES/ES3/gl.h>
+#include <OpenGLES/ES3/glext.h>
+#include <dlfcn.h>
+#elif defined(__EMSCRIPTEN__)
 // 网页端：没有 EGL，WebGL2 上下文由 JS 侧画布创建
 #include <GLES3/gl32.h>
 #else
@@ -40,6 +44,8 @@ inline bool open_external_url(const string& url){
     return (INT_PTR)ret>32;
 #elif defined(__ANDROID__)
     return callAndroid<void>("openUrl",url);
+#elif defined(SMS_IOS)
+    return SMS3DOpenExternalURL(url.c_str());
 #elif defined(SMS_WEB)
     return EM_ASM_INT({
         if(typeof Module!=='undefined'&&Module.webOpenUrl)
@@ -73,14 +79,24 @@ void set_text_input(string text,Encoding encoding=default_font);//手动设置�
 void start_text_input(string* content=nullptr);//将输入结果绑定至content指针，开始输入模式
 void clear_text_input();//清空绑定的文本与系统输入流
 void end_text_input(bool clear=false);//解绑content指针，结束输入。clear表示是否在解绑前清空文本
-#if !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__) && !defined(SMS_IOS)
 extern EGLNativeWindowType nativeWindow;
+#elif defined(SMS_IOS)
+inline void* ios_gl_get_proc_address(const char* name){ return dlsym(RTLD_DEFAULT,name); }
+#define eglGetProcAddress ios_gl_get_proc_address
+// iOS 最高提供 ES 3.0；ES 3.1 的分离式顶点属性路径在 init_persistent_core 中禁用。
+inline void ios_glBindVertexBuffer(GLuint,GLuint,GLintptr,GLsizei){}
+inline void ios_glVertexAttribIFormat(GLuint,GLuint,GLenum,GLuint){}
+inline void ios_glVertexAttribBinding(GLuint,GLuint){}
+inline void ios_glVertexBindingDivisor(GLuint,GLuint){}
+#define glBindVertexBuffer ios_glBindVertexBuffer
+#define glVertexAttribIFormat ios_glVertexAttribIFormat
+#define glVertexAttribBinding ios_glVertexAttribBinding
+#define glVertexBindingDivisor ios_glVertexBindingDivisor
 #else
 // wasm 没有 EGL 扩展查询入口：返回空指针让 CompatBufferStorage 走 glBufferData 回退
 inline void* web_gl_get_proc_address(const char*){ return nullptr; }
 #define eglGetProcAddress web_gl_get_proc_address
-// WebGL2 只到 ES 3.0：没有 glBindVertexBuffer（ES3.1）。该路径在 wasm 上不会被执行，
-// 这里给出空实现避免链接失败。
 inline void web_glBindVertexBuffer(GLuint,GLuint,GLintptr,GLsizei){}
 #define glBindVertexBuffer web_glBindVertexBuffer
 #endif
@@ -141,6 +157,30 @@ std::string loadTextAsset(const char* filename){
 vector<string> listAssets(string dirName){
     auto result=sms3d::RawFileAsset::List(dirName);
     if(result.empty())throw runtime_error("Failed to open rawfile dir: "+dirName);
+    return result;
+}
+
+#elif defined(SMS_IOS)
+
+std::vector<uint8_t> loadAsset(const char* filename){
+    const fs::path path=fs::path(g_bundle_path)/fs::path(filename);
+    ifstream fin(path,ios::binary);
+    if(!fin)throw runtime_error(std::string("Failed to open bundled asset: ")+filename);
+    return vector<uint8_t>(istreambuf_iterator<char>(fin),istreambuf_iterator<char>());
+}
+
+std::string loadTextAsset(const char* filename){
+    auto data=loadAsset(filename);
+    return std::string(data.begin(),data.end());
+}
+
+vector<string> listAssets(string dirName){
+    const fs::path dir=fs::path(g_bundle_path)/fs::path(dirName);
+    if(!fs::is_directory(dir))throw runtime_error("Failed to open bundled asset dir: "+dirName);
+    vector<string> result;
+    for(const auto& entry:fs::directory_iterator(dir))
+        if(entry.is_regular_file())result.push_back(entry.path().filename().string());
+    sort(result.begin(),result.end());
     return result;
 }
 
@@ -220,8 +260,8 @@ void ErrorCheck(function<void(GLint,GLenum,GLint*)> Getiv,
 }
 
 string readShaderFile(const string& filename){
-#if defined(__ANDROID__) || defined(__OHOS__)
-    // 从 assets / rawfile 加载
+#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS)
+    // 从 assets / rawfile / iOS Bundle 加载
     return loadTextAsset(("shaders/"+filename).c_str());
 #else
     ifstream file(fs::path("shaders")/fs::path(filename));
@@ -270,12 +310,17 @@ mat4 MVP_matrix(){
     static vec3 last_pos,last_direct;
     static gamemode last_mode;
     static float last_sight_height=sight_height;
+    static int lastRange=-1;
+    static bool lastEnhanced=false;
     static mat4 MVP;
     const vec3 eye=player.camera_position;//自由相机模式下自动解析为相机坐标
     if(last_aspect!=aspect||last_pos!=eye||last_direct!=player.direction||
-        last_mode!=player.mode||last_sight_height!=sight_height||first){
+        last_mode!=player.mode||last_sight_height!=sight_height||first||
+        lastRange!=view_distance||lastEnhanced!=stage.settings.enhanced){
         float View_distance=Distance(16*Distance(view_distance+1,1),
             max(abs(eye.y-(-Ydelta)),abs(eye.y-(128-Ydelta))));
+        lastRange=view_distance;lastEnhanced=stage.settings.enhanced;
+        if(lastEnhanced&&view_distance>=10)View_distance=max(535.f,View_distance);
         MVP=MVP_matrix(fovy/180*M_PI,aspect,0.1,View_distance,vec3(0,0,0),
             vec4(eye.x,eye.y+sight_height,eye.z,1),
             vec4(player.direction,0));
@@ -368,7 +413,11 @@ namespace FaceBufPolicy{
         None       ///< 无任何 fence，同步退化为纯轮转
     };
 
-    constexpr size_t kSlotMinBytes=12ull*1024*1024;///< 单个 slot 的下界（12 MB），也是初始值
+#ifdef SMS_IOS
+    constexpr size_t kSlotMinBytes=2ull*1024*1024; // Grow each rotating buffer to the visible data, in 1 MiB steps.
+#else
+    constexpr size_t kSlotMinBytes=12ull*1024*1024;
+#endif
     constexpr size_t kSlotMaxBytes=15ull*1024*1024;///< 单个 slot 的上界（15 MB），扩容不得越过
     constexpr float kGrowthFactor=1.2f;            ///< 每次扩容的倍增系数
     constexpr int kSlotCount=3;                    ///< slot 数量，即同一片存储被复用前的帧间隔
@@ -391,8 +440,13 @@ namespace FaceBufPolicy{
     }
 }
 
+#include "SceneTarget.h"
+#include "CampusLight.h"
+
 class Face_3D_renderer{
 private:
+    CampusLight lighting;
+    GLint classicMode=-1;
     GLuint program;// OpenGL程序对象句柄，用于管理着色器程序
     GLuint textureId;// 纹理对象ID
     GLint MVP_loc;//MVP矩阵uniform位置
@@ -439,7 +493,7 @@ private:
     }
 
     /// <summary>
-    /// 清空所有 GPU 侧句柄与容量缓存，供 EGL 上下文重建后调用。
+    /// 清空所有 GPU 侧句柄与容量缓存，供图形上下文重建后调用。
     /// </summary>
     /// <remarks>
     /// 旧 EGL context 销毁后这些名字全部失效，且新上下文里的同名对象可能已被
@@ -463,6 +517,9 @@ private:
         m_peakIdx=0;
         mode=FaceBufPolicy::BufferMode::TriVBO;
         fence_cap=FaceBufPolicy::FenceCapability::None;
+        // 全平台：EGL/GL 上下文重建后旧 arena VBO 名全部失效；清空槽位并让首帧全量重建。
+        for(auto& A:m_arena)A=FaceArena{};
+        arena_last_lighting=false;
     }
 
     void LoadTextureArray(){
@@ -488,7 +545,7 @@ private:
             string Path=(fs::path("textures")/fs::path("block")/fs::path(to_str(i)+".png")).string();
 
             uint8_t* data;
-#if defined(__ANDROID__) || defined(__OHOS__)
+#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS)
             try{
                 vector<uint8_t> pngData=loadAsset(Path.c_str());
                 data=stbi_load_from_memory(pngData.data(),pngData.size(),
@@ -681,9 +738,9 @@ private:
     /// @note 先尝试带 GL_MAP_COHERENT_BIT 的映射，不支持时重做 glBufferStorage 去掉该位，
     ///       改为每帧写完显式 glFlushMappedBufferRange。失败分支会就地回收半成品资源。
     bool init_persistent_core(){
-#if defined(__EMSCRIPTEN__)
-        // WebGL2 只到 ES 3.0：没有 glBindVertexBuffer / glVertexAttribIFormat 等 3.1 入口，
-        // 该路径在 wasm 上不可用，直接返回失败让调用方回落 TriVBO。
+#if defined(__EMSCRIPTEN__) || defined(SMS_IOS)
+        // WebGL2 与 iOS 只到 ES 3.0：没有分离式顶点属性等 ES 3.1 入口，
+        // 直接回落到兼容性更好的 TriVBO 路径。
         return false;
 #else
         slot_bytes=FaceBufPolicy::kSlotMinBytes;// 初始 12MB，运行中按实测峰值扩容
@@ -992,6 +1049,7 @@ private:
             glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchCutout.size()));
         }
         // Pass 3：translucent——关面剔除与深度写入，保留深度测试
+        if(bytes1 || bytes2)lighting.drawGrove(VAO,target_vbo);
         glDepthMask(GL_FALSE);//在 if 之外，勿移入
         if(bytes3){
             if(orphan)upload_single(m_batchTranslucent.data(),bytes3);
@@ -1022,11 +1080,12 @@ private:
 public:
     int init()// 初始化函数：创建着色器程序并设置渲染状态
     {
-        reset_gpu_state();// 灭屏恢复会重建 EGL 上下文，必须先丢弃上一代失效的句柄与容量缓存
-        CreateProgram(program,"3DFace.vert","3DFace.frag");
+        reset_gpu_state();// 灭屏恢复会重建图形上下文，必须先丢弃上一代失效的句柄与容量缓存
+        lighting=CampusLight{};
+        CreateProgram(program,"Classic.vert","Classic.frag");
         // 获取uniform位置
         MVP_loc=GetUniformLocation(program,"MVP");
-        mode_loc=GetUniformLocation(program,"mode");
+        classicMode=mode_loc=GetUniformLocation(program,"mode");
 
         // 加载纹理
         LoadTextureArray();
@@ -1102,7 +1161,173 @@ public:
         return GL_TRUE;
     }
 
-    void draw()// 绘制函数：每帧执行
+    // ---- 持久合并 arena:可见集/网格版本驱动,稳态零拷贝零上传 ----
+    // 不变式:slot 的 cap==n(精确分配);任何不属于 slot 的区间内容必为退化面(delta=0,零面积)。
+    struct ArenaSlot{ size_t off=0,cap=0; uint64_t ver=0; };
+    struct FaceArena{
+        vector<GPUFace> data;                    // CPU 影子副本
+        GLuint vbo=0;
+        size_t vbo_cap=0;                        // GPU 容量(面数)
+        size_t used=0;                           // 已用面数(data 末尾)
+        size_t hole_faces=0;                     // 退化面总数(>50% 时触发全量整理)
+        bool need_full=true;
+        unordered_map<ivec2,ArenaSlot> slots;    // 区块 → 槽位
+        vector<std::pair<size_t,size_t>> holes;  // 空闲区间 {off,cap},内容为退化面
+    };
+    FaceArena m_arena[2];// 0=opaque 1=cutout;translucent 保留逐帧小批次路径
+
+    bool arena_last_lighting=false;
+    static bool arena_leaf_block(const GPUFace& f){
+        return f.id==BlockType::acacia_leaves||f.id==BlockType::jungle_leaves||
+               f.id==BlockType::spruce_leaves||f.id==BlockType::oak_leaves;
+    }
+    // B10: lighting.active 时从 cutout 集移除原叶块；同帧的 CampusGrove 会替换它们。
+    static void arena_take_faces(vector<GPUFace>& out,const vector<GPUFace>& src,int cat,bool dropLeaves){
+        out.clear();
+        if(cat==1&&dropLeaves){
+            out.reserve(src.size());
+            for(const auto& f:src)if(!arena_leaf_block(f))out.push_back(f);
+        }else{
+            out.assign(src.begin(),src.end());
+        }
+    }
+    static GPUFace arena_degenerate(){
+        GPUFace f{};
+        f.position[0]=f.position[1]=f.position[2]=0x3fffffff;// 远处 + 零尺寸,双重保险
+        f.delta[0]=f.delta[1]=0;
+        return f;
+    }
+    static uint64_t arena_version(ivec2 c){
+        auto it=ChunksFaces.face_version.find(c);
+        return it==ChunksFaces.face_version.end()?0:it->second;
+    }
+    void arena_upload_range(FaceArena&A,size_t off,size_t n){
+        glBindBuffer(GL_ARRAY_BUFFER,A.vbo);
+        glBufferSubData(GL_ARRAY_BUFFER,GLintptr(off*sizeof(GPUFace)),GLsizeiptr(n*sizeof(GPUFace)),A.data.data()+off);
+    }
+    void arena_vbo_full_upload(FaceArena&A){
+        glBindBuffer(GL_ARRAY_BUFFER,A.vbo);
+        A.vbo_cap=size_t(A.used*1.25)+64;
+        glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(A.vbo_cap*sizeof(GPUFace)),nullptr,GL_DYNAMIC_DRAW);
+        if(A.used)glBufferSubData(GL_ARRAY_BUFFER,0,GLsizeiptr(A.used*sizeof(GPUFace)),A.data.data());
+    }
+    void arena_full_rebuild(FaceArena&A,int cat,const unordered_map<ivec2,bool>& visible){
+        A.data.clear();A.used=0;A.hole_faces=0;A.holes.clear();A.slots.clear();
+        vector<GPUFace> filtered;
+        const bool dropLeaves=(cat==1&&lighting.active);
+        lock_guard<sms::mutex> lock(ChunksFaces.changing);
+        for(const auto& [chunk,vis]:visible){
+            if(!vis)continue;
+            auto it=ChunksFaces.faces.find(chunk);
+            if(it==ChunksFaces.faces.end())continue;
+            const auto& raw=it->second[cat];
+            const vector<GPUFace>* fp=&raw;
+            if(dropLeaves){arena_take_faces(filtered,raw,cat,true);fp=&filtered;}
+            const auto& f=*fp;
+            if(f.empty())continue;
+            ArenaSlot s; s.off=A.used; s.cap=f.size(); s.ver=arena_version(chunk);
+            A.data.insert(A.data.end(),f.begin(),f.end());
+            A.used+=f.size(); A.slots[chunk]=s;
+        }
+        if(!A.vbo)glGenBuffers(1,&A.vbo);
+        arena_vbo_full_upload(A);
+        A.need_full=false;
+    }
+    void arena_free_slot(FaceArena&A,ivec2 chunk,ArenaSlot s){
+        const GPUFace d=arena_degenerate();
+        for(size_t i=0;i<s.cap;i++)A.data[s.off+i]=d;
+        arena_upload_range(A,s.off,s.cap);
+        A.hole_faces+=s.cap;
+        A.holes.push_back({s.off,s.cap});
+        A.slots.erase(chunk);
+    }
+    void arena_alloc_write(FaceArena&A,ivec2 chunk,const vector<GPUFace>& f,uint64_t ver){
+        const size_t n=f.size();
+        size_t best=SIZE_MAX;
+        for(size_t i=0;i<A.holes.size();i++){
+            if(A.holes[i].second>=n&&(best==SIZE_MAX||A.holes[i].second<A.holes[best].second))best=i;
+        }
+        ArenaSlot s; s.cap=n; s.ver=ver;
+        if(best!=SIZE_MAX){
+            s.off=A.holes[best].first;
+            const size_t rest=A.holes[best].second-n;
+            if(rest)A.holes[best]={s.off+n,rest};
+            else A.holes.erase(A.holes.begin()+best);
+            A.hole_faces-=n;
+        }else{
+            s.off=A.used; A.used+=n; A.data.resize(A.used);
+        }
+        memcpy(A.data.data()+s.off,f.data(),n*sizeof(GPUFace));
+        // 若本次追加超出当前 VBO 容量，先不上传（否则 glBufferSubData 越界会置 GL_INVALID_VALUE）；
+        // arena_update 在循环末尾会调用 arena_vbo_full_upload 一次性扩容并上传全部 used 数据。
+        if(s.off+n<=A.vbo_cap)arena_upload_range(A,s.off,n);
+        A.slots[chunk]=s;
+    }
+    void arena_update(FaceArena&A,int cat,const unordered_map<ivec2,bool>& visible){
+        if(A.need_full){arena_full_rebuild(A,cat,visible);return;}
+        vector<ivec2> leaving;
+        for(const auto& [chunk,s]:A.slots){
+            auto vit=visible.find(chunk);
+            if(vit==visible.end()||!vit->second)leaving.push_back(chunk);
+        }
+        for(const auto& chunk:leaving)arena_free_slot(A,chunk,A.slots[chunk]);
+        vector<GPUFace> filtered;
+        const bool dropLeaves=(cat==1&&lighting.active);
+        {
+            lock_guard<sms::mutex> lock(ChunksFaces.changing);
+            for(const auto& [chunk,vis]:visible){
+                if(!vis)continue;
+                auto it=ChunksFaces.faces.find(chunk);
+                if(it==ChunksFaces.faces.end())continue;
+                const auto& raw=it->second[cat];
+                const vector<GPUFace>* fp=&raw;
+                if(dropLeaves){arena_take_faces(filtered,raw,cat,true);fp=&filtered;}
+                const auto& f=*fp;
+                const uint64_t ver=arena_version(chunk);
+                auto sit=A.slots.find(chunk);
+                if(sit!=A.slots.end()&&sit->second.ver==ver)continue;// 内容未变,零成本跳过
+                if(f.empty()){
+                    if(sit!=A.slots.end())arena_free_slot(A,chunk,sit->second);
+                    continue;
+                }
+                if(sit!=A.slots.end()){
+                    if(sit->second.cap==f.size()){
+                        memcpy(A.data.data()+sit->second.off,f.data(),f.size()*sizeof(GPUFace));
+                        arena_upload_range(A,sit->second.off,f.size());
+                        sit->second.ver=ver;
+                    }else{
+                        arena_free_slot(A,chunk,sit->second);
+                        arena_alloc_write(A,chunk,f,ver);
+                    }
+                }else arena_alloc_write(A,chunk,f,ver);
+            }
+        }
+        if(A.used>A.vbo_cap)arena_vbo_full_upload(A);// 容量不足时整体扩容并重传
+        if(A.used>1024&&A.hole_faces*2>A.used)A.need_full=true;// 空洞过半,下帧全量整理(罕见)
+    }
+    void arena_draw(FaceArena&A,int pass){
+        if(!A.used)return;
+        glBindVertexArray(VAO);
+        glBindBuffer(GL_ARRAY_BUFFER,A.vbo);
+        VertexAttribIPointer(0,3,GL_INT,            sizeof(GPUFace),offsetof(GPUFace,position));
+        VertexAttribIPointer(1,2,GL_UNSIGNED_SHORT, sizeof(GPUFace),offsetof(GPUFace,delta));
+        VertexAttribIPointer(2,1,GL_UNSIGNED_SHORT, sizeof(GPUFace),offsetof(GPUFace,id));
+        VertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),offsetof(GPUFace,sv));
+        VertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),offsetof(GPUFace,face));
+        if(pass==0){
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(GL_TRUE);
+            glEnable(GL_CULL_FACE);
+            glUniform1i(mode_loc,0);
+        }else{
+            glDisable(GL_CULL_FACE);
+            glUniform1i(mode_loc,1);
+        }
+        glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(A.used));
+        glBindVertexArray(0);
+    }
+
+    void draw(float daylight)// 绘制函数：每帧执行
     {
         // glEnable(GL_CULL_FACE);// 冗余：三个分支各自会设置完整的面剔除状态，保留以便回溯
         glUseProgram(program);  // 激活已链接的着色器程序
@@ -1132,21 +1357,22 @@ public:
         // VAO 绑定已移入各绘制分支：Core 用 VAO_core，fallback 用 VAO
 
         mat4 mvp=MVP_matrix();//获取MVP矩阵
-        glUniformMatrix4fv(MVP_loc,1,GL_FALSE,mvp.data());//传递MVP矩阵到着色器
+        vec3 eyePosition=player.camera_position;
+        eyePosition.y+=sight_height;
+        lighting.begin(mvp,eyePosition,daylight);
+        mode_loc=lighting.active?lighting.drawMode:classicMode;
+        if(!lighting.active){
+            glUseProgram(program);
+            glUniformMatrix4fv(MVP_loc,1,GL_FALSE,mvp.data());
+        }
         auto frustumPlanes=ExtractFrustumPlanes(mvp);//获取视锥体六个面的解析式
 
         // 绑定纹理
         glActiveTexture(GL_TEXTURE0);//指定激活纹理单元0
         glBindTexture(GL_TEXTURE_2D_ARRAY,textureId);
         // 设置纹理采样器uniform（位置已在 init 中缓存）
-        glUniform1i(textureSampler_loc,0);  // 使用纹理单元0
+        if(!lighting.active)glUniform1i(textureSampler_loc,0);  // 仅 Classic 程序需要
 
-        //接下来进行测试：总渲染区块数为625，程序开始30秒后，CPU端停止计算区块或GPU停止渲染
-        //接下来进行新的测试：程序开始15秒后，CPU端停止计算与上传区块，GPU端继续渲染：
-		//static auto start=chrono::steady_clock::now();
-		//bool time_over=duration_cast<chrono::seconds>(chrono::steady_clock::now()-start).count()>30;
-        //if(time_over)stage.world.message.set("time_over");
-        //if(true){
         ChunksFaces.CacheFaces();  // 更新面缓存（如果需要）
 
         unordered_map<ivec2,bool> visible;
@@ -1156,7 +1382,7 @@ public:
             for(const auto& chunk_coord:ChunksFaces.calculated){
                 if(!(visible[chunk_coord]=IsChunkVisible(chunk_coord,frustumPlanes)))continue;
                 auto it=ChunksFaces.faces.find(chunk_coord);
-                if(it==ChunksFaces.faces.end()) continue;
+                if(it==ChunksFaces.faces.end())continue;
 
                 const auto& faces=it->second;
                 totalOpaque+=faces[0].size();
@@ -1164,215 +1390,49 @@ public:
                 totalTranslucent+=faces[2].size();
             }
         }
+        // 半透明面:保留逐帧小批次路径(数据量小,避免 arena 内区间顺序变化影响混合)
         m_batchOpaque.clear();
         m_batchCutout.clear();
         m_batchTranslucent.clear();
-
-        m_batchOpaque.reserve(totalOpaque);
-        m_batchCutout.reserve(totalCutout);
         m_batchTranslucent.reserve(totalTranslucent);
-
-        {//合并全部方块面
+        {
             lock_guard<sms::mutex> lock(ChunksFaces.changing);
-
             for(const auto& chunk_coord:ChunksFaces.calculated){
-                if(!(visible.contains(chunk_coord)?
-                    visible[chunk_coord]:IsChunkVisible(chunk_coord,frustumPlanes)
-                    ))
-                    continue;//区块完全在视锥体外
+                if(!visible[chunk_coord])continue;
                 auto it=ChunksFaces.faces.find(chunk_coord);
-                if(it==ChunksFaces.faces.end()) continue;
-
-                const auto& faces=it->second;
-
-                // 拷贝不透明面 (faces[0])
-                if(!faces[0].empty()){
-                    size_t oldSize=m_batchOpaque.size();
-                    m_batchOpaque.resize(oldSize+faces[0].size());
-                    memcpy(m_batchOpaque.data()+oldSize,faces[0].data(),
-                        faces[0].size()*sizeof(GPUFace));
-                }
-                // 拷贝 cutout 面 (faces[1])
-                if(!faces[1].empty()){
-                    size_t oldSize=m_batchCutout.size();
-                    m_batchCutout.resize(oldSize+faces[1].size());
-                    memcpy(m_batchCutout.data()+oldSize,faces[1].data(),
-                        faces[1].size()*sizeof(GPUFace));
-                }
-                // 拷贝 translucent 面 (faces[2])
-                if(!faces[2].empty()){
-                    size_t oldSize=m_batchTranslucent.size();
-                    m_batchTranslucent.resize(oldSize+faces[2].size());
-                    memcpy(m_batchTranslucent.data()+oldSize,faces[2].data(),
-                        faces[2].size()*sizeof(GPUFace));
-                }
-            }
-        }
-        //}
-        // ---- 上传与绘制：PersistentCore 走多 slot 轮转，其余情况保持原始 orphan 路径 ----
-        const size_t bytes1=m_batchOpaque.size()*sizeof(GPUFace);
-        const size_t bytes2=m_batchCutout.size()*sizeof(GPUFace);
-        const size_t bytes3=m_batchTranslucent.size()*sizeof(GPUFace);
-        const size_t total=bytes1+bytes2+bytes3;
-
-        int slot=-1;
-        size_t off1=0,off2=0,off3=0;
-        bool use_core=false;
-        bool use_ext=false;
-
-        if(total>0&&(mode==FaceBufPolicy::BufferMode::PersistentCore
-                   ||mode==FaceBufPolicy::BufferMode::PersistentExt)
-            &&mapped&&!use_fallback_permanently){
-            if(total>slot_bytes){
-                // L1：单帧溢出先走 fallback；连续多帧溢出才尝试扩容（L2）
-                if(++overflow_streak>=FaceBufPolicy::kOverflowTrigger){
-                    overflow_streak=0;
-                    const size_t new_bytes=min(FaceBufPolicy::kSlotMaxBytes,
-                        max(FaceBufPolicy::kSlotMinBytes,
-                            size_t(slot_bytes*FaceBufPolicy::kGrowthFactor)));
-                    if(new_bytes==slot_bytes){
-                        slot_bytes_exhausted=true;// 已达上限，重建无意义，之后固定走 fallback
-                    }
-                    else if(!rebuild_persistent(new_bytes)){
-                        use_fallback_permanently=true;// L3：分配失败，本进程永久退化
-                    }
-                }
-            }
-            else{
-                overflow_streak=0;
-                m_peakRing[m_peakIdx++]=total;
-                m_peakIdx%=FaceBufPolicy::kAdaptiveCheck;
-                if(!slot_bytes_exhausted&&frame_counter!=0
-                    &&frame_counter%FaceBufPolicy::kAdaptiveCheck==0){
-                    size_t peak=0;
-                    for(size_t v:m_peakRing)if(v>peak)peak=v;
-                    if(peak>size_t(slot_bytes*FaceBufPolicy::kAdaptiveWatermark)){
-                        const size_t new_bytes=min(FaceBufPolicy::kSlotMaxBytes,
-                            max(FaceBufPolicy::kSlotMinBytes,
-                                size_t(slot_bytes*FaceBufPolicy::kGrowthFactor)));
-                        if(new_bytes==slot_bytes)slot_bytes_exhausted=true;
-                        else rebuild_persistent(new_bytes);
-                    }
-                }
-                slot=pick_free_slot(int(frame_counter%FaceBufPolicy::kSlotCount));
-                if(slot>=0){
-                    if(mode==FaceBufPolicy::BufferMode::PersistentCore)use_core=true;
-                    else use_ext=true;
+                if(it==ChunksFaces.faces.end())continue;
+                const auto& f=it->second[2];
+                if(!f.empty()){
+                    const size_t oldSize=m_batchTranslucent.size();
+                    m_batchTranslucent.resize(oldSize+f.size());
+                    memcpy(m_batchTranslucent.data()+oldSize,f.data(),f.size()*sizeof(GPUFace));
                 }
             }
         }
 
-        if(use_core){
-            off1=size_t(slot)*slot_bytes;
-            off2=off1+bytes1;
-            off3=off2+bytes2;
-            if(bytes1)memcpy((char*)mapped+off1,m_batchOpaque.data(),bytes1);
-            if(bytes2)memcpy((char*)mapped+off2,m_batchCutout.data(),bytes2);
-            if(bytes3)memcpy((char*)mapped+off3,m_batchTranslucent.data(),bytes3);
-            // 非 COHERENT 映射必须显式 flush，否则 GPU 可能读到旧数据
-            if(!use_coherent)glFlushMappedBufferRange(GL_ARRAY_BUFFER,GLintptr(off1),GLsizeiptr(total));
-
-            // 分离式属性下 glBindVertexBuffer 改的是「当前绑定 VAO」的 binding 槽，
-            // 必须先绑 VAO_core，否则写不到它，三个 Pass 会全从 slot 起点读
-            glBindVertexArray(VAO_core);
-
-            // Pass 1：不透明方块——开面剔除并写深度
-            glEnable(GL_DEPTH_TEST);
-            glDepthMask(GL_TRUE);
-            glEnable(GL_CULL_FACE);
-            if(bytes1){
-                glBindVertexBuffer(0,persistent_vbo,GLintptr(off1),sizeof(GPUFace));
-                glUniform1i(mode_loc,0);//不透明渲染模式
-                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchOpaque.size()));
-            }
-            // Pass 2：cutout——关面剔除，保留深度写入与深度测试
-            glDisable(GL_CULL_FACE);
-            if(bytes2){
-                glBindVertexBuffer(0,persistent_vbo,GLintptr(off2),sizeof(GPUFace));
-                glUniform1i(mode_loc,1);//丢弃全透明像素
-                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchCutout.size()));
-            }
-            // Pass 3：translucent——关面剔除与深度写入，保留深度测试
-            glDepthMask(GL_FALSE);
-            if(bytes3){
-                glBindVertexBuffer(0,persistent_vbo,GLintptr(off3),sizeof(GPUFace));
-                glUniform1i(mode_loc,2);//完整绘制
-                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchTranslucent.size()));
-            }
-            glDepthMask(GL_TRUE);
-            glBindVertexArray(0);
-
-            // 绘制提交后立即插入 fence，下次复用到该 slot 前先查它是否已 signal
-            fence_delete(fences[slot]);
-            fences[slot]=fence_create();
-            frame_counter++;
-
-            // 临时诊断：确认真的走到了 Core 分支（只打一次）
-            // static bool core_path_logged=false;
-            // if(!core_path_logged){
-            //     core_path_logged=true;
-            //     std::fprintf(stderr,"[F3r] using Core path\n");
-            //     Log(format("[F3r] using Core path"));// 额外写一份到日志文件，Android 端靠它取证
-            // }
+        // B10 增强画质切换时，cutout 的叶子过滤条件会变化，触发 cutout arena 全量重建。
+        if(lighting.active!=arena_last_lighting){
+            arena_last_lighting=lighting.active;
+            m_arena[1].need_full=true;
         }
-        else if(use_ext){
-            // 必须重新 bind：rebuild_persistent 会删除旧 persistent_vbo，
-            // VAO_int 里记录的 buffer 名随之失效；glVertexAttribIPointer
-            // 记录的是调用瞬间 GL_ARRAY_BUFFER 上的 buffer，靠这两步自愈。
-            glBindVertexArray(VAO_int);
-            glBindBuffer(GL_ARRAY_BUFFER,persistent_vbo);
 
-            // Pass 1：不透明方块——开面剔除并写深度
-            glEnable(GL_DEPTH_TEST);
-            glDepthMask(GL_TRUE);
-            glEnable(GL_CULL_FACE);
-            if(bytes1){
-                glVertexAttribIPointer(0,3,GL_INT,            sizeof(GPUFace),(const void*)(off1+offsetof(GPUFace,position)));
-                glVertexAttribIPointer(1,2,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off1+offsetof(GPUFace,delta)));
-                glVertexAttribIPointer(2,1,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off1+offsetof(GPUFace,id)));
-                glVertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off1+offsetof(GPUFace,sv)));
-                glVertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off1+offsetof(GPUFace,face)));
-                glUniform1i(mode_loc,0);//不透明渲染模式
-                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchOpaque.size()));
-            }
-            // Pass 2：cutout——关面剔除，保留深度写入与深度测试
-            glDisable(GL_CULL_FACE);//在 if 之外，勿移入
-            if(bytes2){
-                glVertexAttribIPointer(0,3,GL_INT,            sizeof(GPUFace),(const void*)(off2+offsetof(GPUFace,position)));
-                glVertexAttribIPointer(1,2,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off2+offsetof(GPUFace,delta)));
-                glVertexAttribIPointer(2,1,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off2+offsetof(GPUFace,id)));
-                glVertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off2+offsetof(GPUFace,sv)));
-                glVertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off2+offsetof(GPUFace,face)));
-                glUniform1i(mode_loc,1);//丢弃全透明像素
-                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchCutout.size()));
-            }
-            // Pass 3：translucent——关面剔除与深度写入，保留深度测试
-            glDepthMask(GL_FALSE);
-            if(bytes3){
-                glVertexAttribIPointer(0,3,GL_INT,            sizeof(GPUFace),(const void*)(off3+offsetof(GPUFace,position)));
-                glVertexAttribIPointer(1,2,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off3+offsetof(GPUFace,delta)));
-                glVertexAttribIPointer(2,1,GL_UNSIGNED_SHORT, sizeof(GPUFace),(const void*)(off3+offsetof(GPUFace,id)));
-                glVertexAttribIPointer(3,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off3+offsetof(GPUFace,sv)));
-                glVertexAttribIPointer(4,1,GL_UNSIGNED_BYTE,  sizeof(GPUFace),(const void*)(off3+offsetof(GPUFace,face)));
-                glUniform1i(mode_loc,2);//完整绘制
-                glDrawArraysInstanced(GL_TRIANGLE_FAN,0,4,GLsizei(m_batchTranslucent.size()));
-            }
-            glDepthMask(GL_TRUE);
-            glBindVertexArray(0);
+        // 不透明 / cutout:持久 arena,可见集/网格版本驱动增量更新,稳态零拷贝零上传
+        arena_update(m_arena[0],0,visible);
+        arena_update(m_arena[1],1,visible);
 
-            if(fences[slot]){ fence_delete(fences[slot]); fences[slot]=nullptr; }
-            fences[slot]=fence_create();
-            frame_counter++;
-        }
-        else{
-            // 非 persistent 路径：TriVBO 三 slot 轮转 / 单 VBO 兜底统一交给 draw_fallback_frame，
-            // frame_counter 由该函数内部递增一次，此处不要重复递增
-            draw_fallback_frame(bytes1,bytes2,bytes3);
-        }
+        arena_draw(m_arena[0],0);
+        arena_draw(m_arena[1],1);
+
+        // B10 增强模式的校园建筑/植被在 opaque+cutout 之后、translucent 之前绘制。
+        if(lighting.active && (totalOpaque || totalCutout))lighting.drawGrove(VAO,0);
+        draw_fallback_frame(0,0,m_batchTranslucent.size()*sizeof(GPUFace));
     }
 
     ~Face_3D_renderer()// 清理函数：释放资源
     {
+        for(auto& A:m_arena){
+            if(A.vbo){ glDeleteBuffers(1,&A.vbo); A.vbo=0; }
+        }
         // persistent 资源：先删 fence，再解映射并释放 VBO，最后删分离式 VAO
         for(int i=0;i<FaceBufPolicy::kSlotCount;i++){
             if(fences[i]){ fence_delete(fences[i]); fences[i]=nullptr; }
@@ -1394,6 +1454,7 @@ public:
         glDeleteBuffers(1,&VBO);  // 新增
         glDeleteProgram(program);  // 删除着色器程序对象
         glDeleteTextures(1,&textureId); // 删除纹理
+        if(lighting.active)lighting.release();
         //free(userData);//实测启用此代码会报错，故不启用
     }
 }F3r;
@@ -1693,7 +1754,7 @@ private:
         if(preload_loaded)return !preload_chars.empty();
         preload_loaded=true;
         try{
-#if defined(__ANDROID__) || defined(__OHOS__)
+#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS)
             auto data=loadAsset("preload_chars.txt");
             string text(data.begin(),data.end());
 #else
@@ -1882,7 +1943,7 @@ public:
     void init(){
         if(!inited){
             if(FT_Init_FreeType(&ft))throw runtime_error("无法初始化FreeType库");
-#if defined(__ANDROID__) || defined(__OHOS__)
+#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS)
             fontData=loadAsset("freetype/simhei.ttf");
 #else
             {
@@ -3054,7 +3115,7 @@ size_t set_image(fs::path p,size_t id=0){
     int w=0,h=0,ch=0;
     uint8_t* data=nullptr;
 
-#if defined(__ANDROID__) || defined(__OHOS__)
+#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS)
     try{
         vector<uint8_t> png=loadAsset(full.string().c_str());
         data=stbi_load_from_memory(png.data(),(int)png.size(),&w,&h,&ch,4);
@@ -3139,7 +3200,7 @@ void Init(){
     // 启用混合以正确呈现带透明通道的文字纹理
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_WEB)
+#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_WEB)
     // 触发条件：从未初始化过，或本地数据版本与当前程序版本不一致。
     // 用 != 而非 >：降级安装时同样重新同步，此时 asset 内数据与安装包一致，覆盖无害。
     // 不能复用 first_run 承载这个语义：SMS3Dmap.cpp 中仍靠它判断是否首次运行以决定日志输出。
@@ -3219,7 +3280,7 @@ void Init(){
     region_inited=true;
 #endif
     // 定位锚点：首次运行把 assets 中的表复制到外部目录（与点位数据一起维护），随后读取
-#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_WEB)
+#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_WEB)
     try{
         if(!fs::exists(ePath("location_anchors.json"))){
             auto data=loadAsset("location_anchors.json");
@@ -3697,7 +3758,7 @@ public:
 #endif
 #if defined(_WIN32)&&!defined(mobile_debug)
         pad=max(pad,6);
-#elif defined(__ANDROID__)||defined(mobile_debug)||defined(__OHOS__)||defined(__EMSCRIPTEN__)
+#elif defined(__ANDROID__)||defined(mobile_debug)||defined(__OHOS__)||defined(__EMSCRIPTEN__)||defined(SMS_IOS)
         pad*=160.0/96;// 移动端（含网页端）按 160dpi 基准放大 UI 间距
 #endif
         height=pad*3;
@@ -4028,6 +4089,7 @@ public:
             start_text_input(stage.world.chat_text.get());
         });
 
+        auto search_text=make_shared<Input>();
         add_ui<Lambda_UI<Position>>(Page::world,Position{},[&](Position& data){//搜索框绘制
             data.center={window_width/2*0.75,window_height/2-pad*2-height/2};
             data.dim={window_width/4-pad*2,height+pad*2};
@@ -4035,12 +4097,17 @@ public:
             draw(Primitive::text_2D,{window_width/4+pad*2,window_height/2-pad*2-height/2},"搜索",height*0.75,vec4(0,0,0,1),1);
         },[&](Position& data,ivec2 pos){
             return in_rounded_rectangle(pos,data.center,data.dim.x,data.dim.y,pad);
-        },[&](Position&){//搜索框交互
+        },[&,search_text](Position&){//搜索框交互
+#if !defined(SMS_IOS)
             if(stage.search.first_to_search){
                 stage.world.message.set("正在初始化，请勿点击");
                 renderFrame();
             }
+#endif
             stage.page=Page::search;
+#if defined(SMS_IOS)
+            start_text_input(search_text->get());
+#endif
         });
 
         add_ui<Lambda_UI<Position>>(Page::world,Position{},[&](Position& data){//取消导航键绘制
@@ -4282,7 +4349,6 @@ public:
             bool wait_for_delete=false;
             size_t wait_for_delete_k;
         };
-        auto search_text=make_shared<Input>();
         add_ui<Lambda_UI<Ldata>>(Page::search,Ldata{},[&,search_text](Ldata& data){//点位绘制
             int& max_height=data.max_height=window_height/2-pad*4-height;
             int& indual_height=data.indual_height=pad*3+height*2;
@@ -4672,6 +4738,9 @@ public:
             static size_t& R=data.R;
             return in_rounded_rectangle(pos,data.pos,R*2,R*2,R);
         },[](Sdata&){
+#if defined(SMS_IOS)
+            if(stage.input.on)end_text_input(false);
+#endif
             stage.page=Page::settings;
         });
 
@@ -4740,7 +4809,7 @@ public:
                         stage.settings.message.set_consistent_time(1);
                         break;
                     }
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(SMS_IOS)
                     case 1:{//分享至其他应用
                         if(shareFile(ePath("location.txt").string())){
                             stage.settings.message.set("已成功分享","提示",{Config::confirm,Config::consistent});
@@ -4884,7 +4953,7 @@ public:
                         read_files(locations_stream,paths);
                         stream_to_new_locations(locations_stream);
                         break;
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(SMS_IOS)
                         importFile();
                         selecting=2;break;
 #elif defined(__OHOS__)
@@ -4901,16 +4970,26 @@ public:
                     }
                 }
             }
-            else if(selecting==2){//已打开Android端文件选择
-#ifdef __ANDROID__
-                int state=callAndroid<int>("getImportState");
+            else if(selecting==2){//等待移动端系统文件选择器返回
+#if defined(__ANDROID__) || defined(SMS_IOS)
+#if defined(SMS_IOS)
+                const int state=SMS3DImportState();
+#else
+                const int state=callAndroid<int>("getImportState");
+#endif
                 switch(state){
                 case 1:break;//正在选择中
                 case 2:{//选择完成
+                    stringstream locations_stream;
+#if defined(SMS_IOS)
+                    locations_stream<<SMS3DImportedText();
+                    stage.settings.message.set("已读取所选文件","提示",{Config::confirm,Config::consistent});
+#else
                     string path;paths.clear();
                     while(!(path=callAndroid<string>("getLastImportedPath")).empty())paths.push_back(path);
-                    stringstream locations_stream;read_files(locations_stream,paths);
+                    read_files(locations_stream,paths);
                     stage.settings.message.set("已成功读取"+i_s(paths.size())+"个文件","提示",{Config::confirm,Config::consistent});
+#endif
                     stage.settings.message.set_consistent_time(0.2);
                     stream_to_new_locations(locations_stream);
                     break;
@@ -4988,6 +5067,15 @@ public:
 #elif defined(__ANDROID__)
             bool opened=callAndroid<void>("openUrl",feedback_url);
             if(opened){
+                stage.settings.message.set("已打开浏览器","提示",{Config::consistent});
+                stage.settings.message.set_consistent_time(1);
+            }
+            else{
+                copyTextToClipboard(feedback_url,UTF_8);
+                stage.settings.message.set("已复制反馈链接到剪切板，请在浏览器中打开","提示",{Config::confirm});
+            }
+#elif defined(SMS_IOS)
+            if(open_external_url(feedback_url)){
                 stage.settings.message.set("已打开浏览器","提示",{Config::consistent});
                 stage.settings.message.set_consistent_time(1);
             }
@@ -5113,6 +5201,15 @@ public:
             [](){return window_height/2-pad*8-height*3+stage.settings.roll_y-basic_setting_UI<>::total_height()*6.5;},
             [](){},{false,true}});
 
+        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"增强画质","实景拱廊、门窗与校园光影",stage.settings.enhanced,
+            [](){return window_height/2-pad*8-height*3+stage.settings.roll_y-basic_setting_UI<>::total_height()*8.5;},
+            [](){},{false,true}});
+#if defined(SMS_IOS)
+        add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"平滑边缘","增强画质下使用 4 倍抗锯齿，会增加耗电",stage.settings.smooth_edges,
+            [](){return window_height/2-pad*8-height*3+stage.settings.roll_y-basic_setting_UI<>::total_height()*9.5;},
+            [](){},{false,true}});
+#endif
+
         // 测试人员开关：开启后主页面显示“定位”键，用于采集经纬度锚点（入口暂时隐藏，逻辑保留）
 #if 0
         add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"是否为测试人员","",stage.settings.is_tester,
@@ -5127,7 +5224,7 @@ public:
             },{false,true}});
 #endif
 
-        // 双击跳跃时飞行：访客模式 0.25 秒内双击跳跃切换飞行，触地或关闭该设置时取消
+        // 双击跳跃时飞行：访客模式双击跳跃后关闭重力，触地或关闭该设置时取消
         add_ui<choose_setting_UI>(Page::settings,choose_setting_UI{"双击跳跃时飞行","",stage.settings.double_jump_flight,
             [](){return window_height/2-pad*8-height*3+stage.settings.roll_y-basic_setting_UI<>::total_height()*7.5;},
             [](){},{false,true}});
@@ -5208,7 +5305,7 @@ private:
         Geom g;
         g.R=pad*2;                                  // 大圆半径
         g.track_y=-window_height/2+pad*3;           // 滑轴中心 y（屏幕下边缘 + pad*3）
-#if defined(__ANDROID__)||defined(__OHOS__)||defined(__EMSCRIPTEN__)||defined(mobile_debug)
+#if defined(__ANDROID__)||defined(__OHOS__)||defined(SMS_IOS)||defined(__EMSCRIPTEN__)||defined(mobile_debug)
         // 左端：虚拟摇杆外框右侧再留 pad*2（摇杆外框右端 = -w/2 + pad*23）
         g.O1x=-window_width/2+pad*27;
 #else
@@ -5315,6 +5412,7 @@ public:
         },[&](Jump_Key& jk,ivec2 pos){
             static bool& pressing=jk.pressing;
             if(!pressing){
+                auto_walking=false;
                 if(player.free_camera)player.space_pressing=true;//自由相机：按住上升
                 else if(player.mode==gamemode::visitor){
                     player_jump_press();
@@ -5845,12 +5943,21 @@ static double GetCurrentSunAltitude(double latitude=22.5688,double longitude=114
 //   1.0 = 全亮（白天），0.0 = 全暗（夜间）。
 // 参数：latitude 北纬为正，longitude 东经为正。
 static double GetCurrentSkyBrightness(double latitude=22.5688,double longitude=114.0886) {
+    // 跟随现实时间时始终使用实时太阳高度角；/time 的设置不参与这里。
     // 高度角 >= 0°：白天；<= -18°：天文晨昏蒙影结束，视为全暗；
     // 中间用 linear_map 做线性过渡。
     const double alt=GetCurrentSunAltitude(latitude,longitude);
     return linear_map(std::clamp(alt,-18.0,0.0),
         -18.0,0.0,   // 输入区间
         0.0,1.0);   // 输出区间
+}
+
+// 关闭“天空颜色跟随时间”后，/time 设定的世界时间才会影响天色。
+static double GetWorldTimeSkyBrightness() {
+    double day=double(stage.world.daylight_time%24000);
+    if(day<0)day+=24000;
+    const double alt=90.0*cos((day-6000.0)*(2.0*3.14159265358979323846/24000.0));
+    return linear_map(std::clamp(alt,-18.0,0.0),-18.0,0.0,0.0,1.0);
 }
 
 /// <summary>
@@ -5871,15 +5978,21 @@ inline void frame_background_tasks(){
 void Draw(bool interact=true){
     if(!g_draw_ready)return;//尚未完成 Init()，跳过绘制
     try{
-		static vec3 sky_color=vec3(0.941,1,1)*(stage.settings.sky_follow_time?GetCurrentSkyBrightness():1.0);//极浅天蓝色
-        //计时，每隔1秒
+		static vec3 sky_color=vec3(0.941,1,1)*(stage.settings.sky_follow_time?GetCurrentSkyBrightness():(stage.world.time_override?GetWorldTimeSkyBrightness():1.0));//极浅天蓝色
+        //计时，每隔1秒；同时推进 Minecraft 风格世界时间（20 tick/秒）。
         static auto last_save=chrono::steady_clock::now();
-        if(chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now()-last_save).count()>=1) {
-            // 开关关闭时亮度恒为1，等价于固定晴天极浅天蓝色；
-            // 仅在开启时才求解太阳高度角，省掉无意义的计算
-            sky_color=vec3(0.941,1,1)*(stage.settings.sky_follow_time?GetCurrentSkyBrightness():1.0);
+        const auto now=chrono::steady_clock::now();
+        const auto elapsed_sec=chrono::duration_cast<chrono::seconds>(now-last_save).count();
+        if(elapsed_sec>=1){
+            stage.world.game_time+=elapsed_sec*20;
+            stage.world.daylight_time+=elapsed_sec*20;
             user_data.save();
-            last_save=chrono::steady_clock::now();
+            last_save=now;
+        }
+        if(elapsed_sec>=1 || stage.world.time_dirty){
+            // 跟随现实时间开启时使用实时太阳高度角；关闭时若 /time 已设置则使用世界时间，否则固定晴天浅蓝色。
+            sky_color=vec3(0.941,1,1)*(stage.settings.sky_follow_time?GetCurrentSkyBrightness():(stage.world.time_override?GetWorldTimeSkyBrightness():1.0));
+            stage.world.time_dirty=false;
             //cout<<FPS.get()<<endl;
         }
 
@@ -5925,7 +6038,7 @@ void Draw(bool interact=true){
                     geo_pending_teleport.reset();
                 }
             }
-            gps_poll();//节流获取一次定位（非 Android 平台为空实现）
+            gps_poll();//节流获取一次定位（不支持定位的平台为空实现）
             if(interact)control();//处理输入控制玩家移动
             if(player.y<-100){
                 command_compliter("/kill");
@@ -5934,7 +6047,13 @@ void Draw(bool interact=true){
 
             //绘制三维图元
             glEnable(GL_DEPTH_TEST);
-            F3r.draw();
+#ifdef SMS_IOS
+            sceneTarget.begin(window_width,window_height,stage.settings.enhanced,SMS3DSmoothEdges());
+#elif defined(__ANDROID__)
+            // B10 动态分辨率：Android 暂无 MSAA 开关，multisample=false，低画质档走 SceneTarget FBO。
+            sceneTarget.begin(window_width,window_height,stage.settings.enhanced,false);
+#endif
+            F3r.draw(float(sky_color.y));
             if(preview_free_camera&&preview_location){//预览点位包围盒
                 glDepthMask(GL_FALSE);
                 draw_preview_box(*preview_location,vec3(player.camera_position));
@@ -5978,6 +6097,9 @@ void Draw(bool interact=true){
 
             glDisable(GL_DEPTH_TEST);
             //绘制二维图元
+#if defined(SMS_IOS) || defined(__ANDROID__)
+            sceneTarget.resolve();
+#endif
             slip_UI.Draw();
             click_UI.Draw();
             stage.world.message.draw();
@@ -6026,6 +6148,9 @@ void Draw(bool interact=true){
         //cout<<FPS.get()<<endl;
     }
     catch(exception& e){
+#if defined(SMS_IOS) || defined(__ANDROID__)
+        sceneTarget.resolve();
+#endif
         stage.error.set(e.what(),"错误",{Config::confirm});
     }
     stage.error.draw();

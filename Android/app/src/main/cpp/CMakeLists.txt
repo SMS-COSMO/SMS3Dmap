@@ -43,7 +43,8 @@ target_link_libraries(sms3dmap
         GLESv3
         jnigraphics
         android
-        log)
+        log
+        z)
 
 target_include_directories(sms3dmap PRIVATE
         freetype/include

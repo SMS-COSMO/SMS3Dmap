@@ -205,8 +205,8 @@ public:
         auto built = std::make_shared<NavChunk>();
         // 复用 chunks_struct 已有的整块读取接口（一次加锁返回整个区块），
         // 再一次性预处理，避免逐方块调用 chunks(...)
-        Chunk nav_chunk_buf=chunks[ivec2{ cx, cz }];
-        built->build_from_chunk(nav_chunk_buf);
+        const auto snapshot=chunks.snapshot_chunk(ivec2{ cx, cz });
+        built->build_from_chunk(*snapshot);
 
         std::unique_lock<std::shared_mutex> wl(mtx_);
         auto it = cache_.find(k);
