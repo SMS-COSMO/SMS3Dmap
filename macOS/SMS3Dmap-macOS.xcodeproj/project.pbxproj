@@ -1,0 +1,403 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 54;
+    objects = {
+        5F40751FDC3A273143CED384 /* SMS3Dmap.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = SMS3Dmap.cpp; path = SMS3Dmap.cpp; sourceTree = "<group>"; };
+        00A2E649E063EA359B6B89B3 /* SMS3Dmap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5F40751FDC3A273143CED384 /* SMS3Dmap.cpp */; };
+        8C927E2FFAB9F09DB6A9C974 /* smol-atlas.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = smol-atlas.cpp; path = smol-atlas.cpp; sourceTree = "<group>"; };
+        3D88F3F709D66CBC60A8BAEC /* smol-atlas.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8C927E2FFAB9F09DB6A9C974 /* smol-atlas.cpp */; };
+        9511FF247AB74996C7BFADD2 /* solar_track.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = solar_track.cpp; path = solar_track.cpp; sourceTree = "<group>"; };
+        98AC716A10ADF66E19CD291E /* solar_track.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9511FF247AB74996C7BFADD2 /* solar_track.cpp */; };
+        D5BBF3156D633C6D5C05D6AC /* SolTrack.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = SolTrack.c; path = SolTrack.c; sourceTree = "<group>"; };
+        E85C5B52DB642504AEA0EB39 /* SolTrack.c in Sources */ = {isa = PBXBuildFile; fileRef = D5BBF3156D633C6D5C05D6AC /* SolTrack.c */; };
+        9C68CBAD959EA9BDAE2B01EB /* lz4.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = lz4.c; path = lz4.c; sourceTree = "<group>"; };
+        5E88F5CF81E21DAA06370072 /* lz4.c in Sources */ = {isa = PBXBuildFile; fileRef = 9C68CBAD959EA9BDAE2B01EB /* lz4.c */; };
+        11BB0642344243FF191A109C /* LzmaDec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = LzmaDec.c; path = third_party/lzma/LzmaDec.c; sourceTree = "<group>"; };
+        8DDE11230FF01AA1B33EF02F /* LzmaDec.c in Sources */ = {isa = PBXBuildFile; fileRef = 11BB0642344243FF191A109C /* LzmaDec.c */; };
+        1647A9C82E43810BE970F8DF /* MacAppDelegate.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = MacAppDelegate.mm; path = MacAppDelegate.mm; sourceTree = "<group>"; };
+        71F3DEE1BDE1CD339361C09F /* MacAppDelegate.mm in Sources */ = {isa = PBXBuildFile; fileRef = 1647A9C82E43810BE970F8DF /* MacAppDelegate.mm */; };
+        00F0FCA60F39F99DF60D918B /* MacOpenGLView.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = MacOpenGLView.mm; path = MacOpenGLView.mm; sourceTree = "<group>"; };
+        5B42A0F1A4F5C4E099896F49 /* MacOpenGLView.mm in Sources */ = {isa = PBXBuildFile; fileRef = 00F0FCA60F39F99DF60D918B /* MacOpenGLView.mm */; };
+        B0860C19376938EA47886C95 /* PlatformBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = PlatformBridge.mm; path = PlatformBridge.mm; sourceTree = "<group>"; };
+        13620A60433A9BA53E4AFBE0 /* PlatformBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = B0860C19376938EA47886C95 /* PlatformBridge.mm */; };
+        DD17516BBD88080948CC15AD /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = main.m; path = main.m; sourceTree = "<group>"; };
+        BB80ACBD377E396E1600E972 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = DD17516BBD88080948CC15AD /* main.m */; };
+        21FA315468E98A453E211869 /* autofit.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = autofit.c; path = src/autofit/autofit.c; sourceTree = "<group>"; };
+        E10A10C63887D3DBB5B215E6 /* autofit.c in Sources */ = {isa = PBXBuildFile; fileRef = 21FA315468E98A453E211869 /* autofit.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        D299E3B5E9E81EEAEC2A4C15 /* ftbase.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftbase.c; path = src/base/ftbase.c; sourceTree = "<group>"; };
+        581C3C2180836107C8942778 /* ftbase.c in Sources */ = {isa = PBXBuildFile; fileRef = D299E3B5E9E81EEAEC2A4C15 /* ftbase.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        E00F343814D9D722013863A9 /* ftbbox.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftbbox.c; path = src/base/ftbbox.c; sourceTree = "<group>"; };
+        88FD87197F132BEFF164F3D7 /* ftbbox.c in Sources */ = {isa = PBXBuildFile; fileRef = E00F343814D9D722013863A9 /* ftbbox.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        8433727088007DA0FBDB991D /* ftbdf.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftbdf.c; path = src/base/ftbdf.c; sourceTree = "<group>"; };
+        7549AEE4DD914A2258D664DC /* ftbdf.c in Sources */ = {isa = PBXBuildFile; fileRef = 8433727088007DA0FBDB991D /* ftbdf.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        3320D09D40BD366EC2FFAB66 /* ftbitmap.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftbitmap.c; path = src/base/ftbitmap.c; sourceTree = "<group>"; };
+        18BE45B1577BC479B0438D8B /* ftbitmap.c in Sources */ = {isa = PBXBuildFile; fileRef = 3320D09D40BD366EC2FFAB66 /* ftbitmap.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        A739F912AFFFD78092FB5423 /* ftcid.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftcid.c; path = src/base/ftcid.c; sourceTree = "<group>"; };
+        B442EB779858B796F81E3DF6 /* ftcid.c in Sources */ = {isa = PBXBuildFile; fileRef = A739F912AFFFD78092FB5423 /* ftcid.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        22074F56F77F99821D9003C9 /* ftfstype.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftfstype.c; path = src/base/ftfstype.c; sourceTree = "<group>"; };
+        58E6D219A67851E142664136 /* ftfstype.c in Sources */ = {isa = PBXBuildFile; fileRef = 22074F56F77F99821D9003C9 /* ftfstype.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        033C368E89CD0202CC4D795D /* ftgasp.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftgasp.c; path = src/base/ftgasp.c; sourceTree = "<group>"; };
+        B84D2EFD23E4660703DCE12E /* ftgasp.c in Sources */ = {isa = PBXBuildFile; fileRef = 033C368E89CD0202CC4D795D /* ftgasp.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        E866E7BA886A6A0DF77A8A5F /* ftglyph.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftglyph.c; path = src/base/ftglyph.c; sourceTree = "<group>"; };
+        F68E1A604A8E91AA641FC19C /* ftglyph.c in Sources */ = {isa = PBXBuildFile; fileRef = E866E7BA886A6A0DF77A8A5F /* ftglyph.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        900A32A15D235798CE0D438E /* ftgxval.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftgxval.c; path = src/base/ftgxval.c; sourceTree = "<group>"; };
+        D550F45BB869E2BF7E5CCFDF /* ftgxval.c in Sources */ = {isa = PBXBuildFile; fileRef = 900A32A15D235798CE0D438E /* ftgxval.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        62A108A648AF33D8D6DE7A40 /* ftinit.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftinit.c; path = src/base/ftinit.c; sourceTree = "<group>"; };
+        6588B88ACBF81C35804D1699 /* ftinit.c in Sources */ = {isa = PBXBuildFile; fileRef = 62A108A648AF33D8D6DE7A40 /* ftinit.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        D06264F8DDA22C9545F4B4EA /* ftmm.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftmm.c; path = src/base/ftmm.c; sourceTree = "<group>"; };
+        1AD560158EF51E11CF3AD03C /* ftmm.c in Sources */ = {isa = PBXBuildFile; fileRef = D06264F8DDA22C9545F4B4EA /* ftmm.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        4A4A97BD0F7FC208CE807D11 /* ftotval.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftotval.c; path = src/base/ftotval.c; sourceTree = "<group>"; };
+        E88D75D8C5A7872B623EDF7B /* ftotval.c in Sources */ = {isa = PBXBuildFile; fileRef = 4A4A97BD0F7FC208CE807D11 /* ftotval.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        01BCE7603DCD1C4A87A16D46 /* ftpatent.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftpatent.c; path = src/base/ftpatent.c; sourceTree = "<group>"; };
+        DE9219DBFE5FFBC0B4AB6716 /* ftpatent.c in Sources */ = {isa = PBXBuildFile; fileRef = 01BCE7603DCD1C4A87A16D46 /* ftpatent.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        F0E0FBC1DD1F6F846F70BF4B /* ftpfr.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftpfr.c; path = src/base/ftpfr.c; sourceTree = "<group>"; };
+        F41542142BCEA149840280DA /* ftpfr.c in Sources */ = {isa = PBXBuildFile; fileRef = F0E0FBC1DD1F6F846F70BF4B /* ftpfr.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        3068462E8E0E2F8C5AEBC9E0 /* ftstroke.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftstroke.c; path = src/base/ftstroke.c; sourceTree = "<group>"; };
+        6EE6AF5F06195CD7743A4E5A /* ftstroke.c in Sources */ = {isa = PBXBuildFile; fileRef = 3068462E8E0E2F8C5AEBC9E0 /* ftstroke.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        7C52977EF78E02AB2121B5F2 /* ftsynth.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftsynth.c; path = src/base/ftsynth.c; sourceTree = "<group>"; };
+        8413A1C9F851640FB578308F /* ftsynth.c in Sources */ = {isa = PBXBuildFile; fileRef = 7C52977EF78E02AB2121B5F2 /* ftsynth.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        422C5229A5F44882373B4961 /* fttype1.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = fttype1.c; path = src/base/fttype1.c; sourceTree = "<group>"; };
+        B61697DF9AE138EAE066EED7 /* fttype1.c in Sources */ = {isa = PBXBuildFile; fileRef = 422C5229A5F44882373B4961 /* fttype1.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        6792932EBADDACFC7E84A8AC /* ftwinfnt.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftwinfnt.c; path = src/base/ftwinfnt.c; sourceTree = "<group>"; };
+        882E42561042E51718D0231C /* ftwinfnt.c in Sources */ = {isa = PBXBuildFile; fileRef = 6792932EBADDACFC7E84A8AC /* ftwinfnt.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        58DC6DBB241649FB0E3344D9 /* ftsystem.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftsystem.c; path = src/base/ftsystem.c; sourceTree = "<group>"; };
+        75EF96E83ECE1C370C97BD9B /* ftsystem.c in Sources */ = {isa = PBXBuildFile; fileRef = 58DC6DBB241649FB0E3344D9 /* ftsystem.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        69324EC758B95E45E123D7B0 /* ftdebug.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftdebug.c; path = src/base/ftdebug.c; sourceTree = "<group>"; };
+        1EE8CAA5FE67450AB4FC0BFD /* ftdebug.c in Sources */ = {isa = PBXBuildFile; fileRef = 69324EC758B95E45E123D7B0 /* ftdebug.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        EC4DBA8BD9A3367BE0F26C34 /* bdf.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = bdf.c; path = src/bdf/bdf.c; sourceTree = "<group>"; };
+        FEE9F0395E8379F444125E1D /* bdf.c in Sources */ = {isa = PBXBuildFile; fileRef = EC4DBA8BD9A3367BE0F26C34 /* bdf.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        7D19AC34975874C78B38A48E /* ftbzip2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftbzip2.c; path = src/bzip2/ftbzip2.c; sourceTree = "<group>"; };
+        E96D213E6F87BE496E6FA5E2 /* ftbzip2.c in Sources */ = {isa = PBXBuildFile; fileRef = 7D19AC34975874C78B38A48E /* ftbzip2.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        88655F7F0C26B130B4BCACCD /* ftcache.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftcache.c; path = src/cache/ftcache.c; sourceTree = "<group>"; };
+        5DD2A7A1A032CA367B5E396D /* ftcache.c in Sources */ = {isa = PBXBuildFile; fileRef = 88655F7F0C26B130B4BCACCD /* ftcache.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        5EBD992120BE9C1C089CB971 /* cff.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = cff.c; path = src/cff/cff.c; sourceTree = "<group>"; };
+        025C562248B1D397ACF3FAC7 /* cff.c in Sources */ = {isa = PBXBuildFile; fileRef = 5EBD992120BE9C1C089CB971 /* cff.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        83D5B364190B732F44E15B80 /* type1cid.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = type1cid.c; path = src/cid/type1cid.c; sourceTree = "<group>"; };
+        9D9D519C1B38B8D1A3C47707 /* type1cid.c in Sources */ = {isa = PBXBuildFile; fileRef = 83D5B364190B732F44E15B80 /* type1cid.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        0ACC53302B9AAC154139781E /* ftgzip.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftgzip.c; path = src/gzip/ftgzip.c; sourceTree = "<group>"; };
+        5112CEDA581C988A935AA03A /* ftgzip.c in Sources */ = {isa = PBXBuildFile; fileRef = 0ACC53302B9AAC154139781E /* ftgzip.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        877CFE58F15A61AAA9D997F3 /* ftlzw.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ftlzw.c; path = src/lzw/ftlzw.c; sourceTree = "<group>"; };
+        C62EA8A8C70BDCA41C4B360F /* ftlzw.c in Sources */ = {isa = PBXBuildFile; fileRef = 877CFE58F15A61AAA9D997F3 /* ftlzw.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        38A3C4E9F5C90E8A144738E4 /* pcf.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = pcf.c; path = src/pcf/pcf.c; sourceTree = "<group>"; };
+        1D9D62ADCAA0C2A0DC4F75A1 /* pcf.c in Sources */ = {isa = PBXBuildFile; fileRef = 38A3C4E9F5C90E8A144738E4 /* pcf.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        C55BFB05D293F280C7D3B7D7 /* pfr.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = pfr.c; path = src/pfr/pfr.c; sourceTree = "<group>"; };
+        16AD52E16E94E2FDE36E78E9 /* pfr.c in Sources */ = {isa = PBXBuildFile; fileRef = C55BFB05D293F280C7D3B7D7 /* pfr.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        9250888ACA2E55A8D63097DA /* psaux.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = psaux.c; path = src/psaux/psaux.c; sourceTree = "<group>"; };
+        10E831D6334F1206F4F41372 /* psaux.c in Sources */ = {isa = PBXBuildFile; fileRef = 9250888ACA2E55A8D63097DA /* psaux.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        179BFF2FAC0C48B4F418EF60 /* pshinter.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = pshinter.c; path = src/pshinter/pshinter.c; sourceTree = "<group>"; };
+        002AC31837C1EC2D125D2629 /* pshinter.c in Sources */ = {isa = PBXBuildFile; fileRef = 179BFF2FAC0C48B4F418EF60 /* pshinter.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        D5F1044E8E10D87732B28E66 /* psnames.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = psnames.c; path = src/psnames/psnames.c; sourceTree = "<group>"; };
+        4C0684D8D92F11F4377B0548 /* psnames.c in Sources */ = {isa = PBXBuildFile; fileRef = D5F1044E8E10D87732B28E66 /* psnames.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        A3260FB285A1873FCDBFF898 /* raster.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = raster.c; path = src/raster/raster.c; sourceTree = "<group>"; };
+        7CB6711BA5DD37A260BE72BC /* raster.c in Sources */ = {isa = PBXBuildFile; fileRef = A3260FB285A1873FCDBFF898 /* raster.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        183F73E1C549EDDE281C4EDA /* sdf.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = sdf.c; path = src/sdf/sdf.c; sourceTree = "<group>"; };
+        F393105BB687B2CCC728A09A /* sdf.c in Sources */ = {isa = PBXBuildFile; fileRef = 183F73E1C549EDDE281C4EDA /* sdf.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        E52EA6179FB5D90BE4897E95 /* sfnt.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = sfnt.c; path = src/sfnt/sfnt.c; sourceTree = "<group>"; };
+        49920F7A4E0058858C54CED9 /* sfnt.c in Sources */ = {isa = PBXBuildFile; fileRef = E52EA6179FB5D90BE4897E95 /* sfnt.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        2A273D95CC61527A89AAAEC6 /* smooth.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = smooth.c; path = src/smooth/smooth.c; sourceTree = "<group>"; };
+        C25C10EC4D1162F6A5BB0253 /* smooth.c in Sources */ = {isa = PBXBuildFile; fileRef = 2A273D95CC61527A89AAAEC6 /* smooth.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        A59BB8EBAE248CE8C595E1B4 /* svg.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = svg.c; path = src/svg/svg.c; sourceTree = "<group>"; };
+        A4FA687E981A3A92D470FDE3 /* svg.c in Sources */ = {isa = PBXBuildFile; fileRef = A59BB8EBAE248CE8C595E1B4 /* svg.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        BF63011CED02AEFF1ACC16B5 /* truetype.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = truetype.c; path = src/truetype/truetype.c; sourceTree = "<group>"; };
+        E06D026EDF21F3C4C915DB18 /* truetype.c in Sources */ = {isa = PBXBuildFile; fileRef = BF63011CED02AEFF1ACC16B5 /* truetype.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        B931ADBC6744921D2CC4C513 /* type1.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = type1.c; path = src/type1/type1.c; sourceTree = "<group>"; };
+        73ED9A7A9E87F5812D9D75D9 /* type1.c in Sources */ = {isa = PBXBuildFile; fileRef = B931ADBC6744921D2CC4C513 /* type1.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        F9FF29F8FFCAC3EBFAF8763D /* type42.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = type42.c; path = src/type42/type42.c; sourceTree = "<group>"; };
+        8329C1F0D0EDE77E1B3879B0 /* type42.c in Sources */ = {isa = PBXBuildFile; fileRef = F9FF29F8FFCAC3EBFAF8763D /* type42.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        D995BF2F404740E8DC60C1AE /* winfnt.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = winfnt.c; path = src/winfonts/winfnt.c; sourceTree = "<group>"; };
+        958441F3122B8A2AF03E6CF2 /* winfnt.c in Sources */ = {isa = PBXBuildFile; fileRef = D995BF2F404740E8DC60C1AE /* winfnt.c */; settings = {COMPILER_FLAGS = "-DFT2_BUILD_LIBRARY -fvisibility=hidden"}; };
+        D0AB6245807B27E7C7F0A7BB /* renderAPI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = renderAPI.h; path = renderAPI.h; sourceTree = "<group>"; };
+        BED8663B201C21E64EB2DB86 /* world_data.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = world_data.h; path = world_data.h; sourceTree = "<group>"; };
+        9712BFD3853570B22EE1550B /* NAVIGATION.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = NAVIGATION.h; path = NAVIGATION.h; sourceTree = "<group>"; };
+        0FBBBAF63B939625232541F1 /* MVP.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = MVP.h; path = MVP.h; sourceTree = "<group>"; };
+        DC76B291FED12145425E755E /* concurrency.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = concurrency.h; path = concurrency.h; sourceTree = "<group>"; };
+        574971489B1F948F9315889D /* upgraded_list.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = upgraded_list.h; path = upgraded_list.h; sourceTree = "<group>"; };
+        D8D3408438AAEAAAFEF54614 /* smol-atlas.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = smol-atlas.h; path = smol-atlas.h; sourceTree = "<group>"; };
+        EE5019322A82F936C8E22A04 /* lz4.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = lz4.h; path = lz4.h; sourceTree = "<group>"; };
+        AC66F38B01F652CA76A1CE8F /* stb_image.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = stb_image.h; path = stb_image.h; sourceTree = "<group>"; };
+        211334581D662AD01218BE1A /* bimap.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; name = bimap.hpp; path = bimap.hpp; sourceTree = "<group>"; };
+        F3D2CFBFB13A8CDDC462803A /* json.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; name = json.hpp; path = json.hpp; sourceTree = "<group>"; };
+        F61B7A8ADD26F61C5BF8BA75 /* solar_track.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; name = solar_track.hpp; path = solar_track.hpp; sourceTree = "<group>"; };
+        3919B42D881585372B61F08B /* SolTrack.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = SolTrack.h; path = SolTrack.h; sourceTree = "<group>"; };
+        C81D6C432558E19274034AC9 /* 7zTypes.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = 7zTypes.h; path = third_party/lzma/7zTypes.h; sourceTree = "<group>"; };
+        887B77885CA9A7246F32A2B2 /* LzmaDec.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = LzmaDec.h; path = third_party/lzma/LzmaDec.h; sourceTree = "<group>"; };
+        A8851AFA5B0B1D458CA017A2 /* Precomp.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = Precomp.h; path = third_party/lzma/Precomp.h; sourceTree = "<group>"; };
+        C70EF654FB51CA668A73A20A /* lzma_codec.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = lzma_codec.h; path = third_party/lzma/lzma_codec.h; sourceTree = "<group>"; };
+        F05143634FB8AA3A5FB00DEE /* MacAppDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = MacAppDelegate.h; path = MacAppDelegate.h; sourceTree = "<group>"; };
+        36EFA883523D8B2FC29937C4 /* MacOpenGLView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = MacOpenGLView.h; path = MacOpenGLView.h; sourceTree = "<group>"; };
+        DC7617C83718752CAA86459B /* MacBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = MacBridge.h; path = MacBridge.h; sourceTree = "<group>"; };
+        249862F1E06705AD3140F80B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Info.plist; sourceTree = "<group>"; };
+        01F658979CC062341A6162FF /* SMS3DBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = SMS3DBridge.h; path = SMS3DBridge.h; sourceTree = "<group>"; };
+        2436A8E5F391749879B3532A /* Resources */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources; sourceTree = "<group>"; };
+        A345996D0AFD605CEC290369 /* Resources in Resources */ = {isa = PBXBuildFile; fileRef = 2436A8E5F391749879B3532A; };
+        8B73970DEBAC05C07570B918 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = wrapper.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+        A71C0518F38E3026835637F4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8B73970DEBAC05C07570B918; };
+        229A6547ED6D3A8FEBEE0AFB /* SMS3Dmap-macOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "SMS3Dmap-macOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+
+        A32038D2670209A7D495D150 = { isa = PBXGroup; children = (154B2AAC2A943469BBE581FD, 62070D2ECCF26437197525E4, B62CA165295786D5D8CA6F45, 2436A8E5F391749879B3532A, A1C4D01DB41400C0CD44FC45); sourceTree = "<group>"; };
+        A1C4D01DB41400C0CD44FC45 = { isa = PBXGroup; children = (229A6547ED6D3A8FEBEE0AFB); name = Products; sourceTree = "<group>"; };
+        154B2AAC2A943469BBE581FD = { isa = PBXGroup; children = (
+                1647A9C82E43810BE970F8DF /* MacAppDelegate.mm */,
+                00F0FCA60F39F99DF60D918B /* MacOpenGLView.mm */,
+                B0860C19376938EA47886C95 /* PlatformBridge.mm */,
+                DD17516BBD88080948CC15AD /* main.m */,
+                F05143634FB8AA3A5FB00DEE /* MacAppDelegate.h */,
+                36EFA883523D8B2FC29937C4 /* MacOpenGLView.h */,
+                DC7617C83718752CAA86459B /* MacBridge.h */,
+                249862F1E06705AD3140F80B /* Info.plist */,
+                01F658979CC062341A6162FF /* SMS3DBridge.h */,
+                8B73970DEBAC05C07570B918,
+        ); path = macOS; sourceTree = "<group>"; };
+        62070D2ECCF26437197525E4 = { isa = PBXGroup; children = (
+                5F40751FDC3A273143CED384 /* SMS3Dmap.cpp */,
+                8C927E2FFAB9F09DB6A9C974 /* smol-atlas.cpp */,
+                9511FF247AB74996C7BFADD2 /* solar_track.cpp */,
+                D5BBF3156D633C6D5C05D6AC /* SolTrack.c */,
+                9C68CBAD959EA9BDAE2B01EB /* lz4.c */,
+                11BB0642344243FF191A109C /* LzmaDec.c */,
+                D0AB6245807B27E7C7F0A7BB /* renderAPI.h */,
+                BED8663B201C21E64EB2DB86 /* world_data.h */,
+                9712BFD3853570B22EE1550B /* NAVIGATION.h */,
+                0FBBBAF63B939625232541F1 /* MVP.h */,
+                DC76B291FED12145425E755E /* concurrency.h */,
+                574971489B1F948F9315889D /* upgraded_list.h */,
+                D8D3408438AAEAAAFEF54614 /* smol-atlas.h */,
+                EE5019322A82F936C8E22A04 /* lz4.h */,
+                AC66F38B01F652CA76A1CE8F /* stb_image.h */,
+                211334581D662AD01218BE1A /* bimap.hpp */,
+                F3D2CFBFB13A8CDDC462803A /* json.hpp */,
+                F61B7A8ADD26F61C5BF8BA75 /* solar_track.hpp */,
+                3919B42D881585372B61F08B /* SolTrack.h */,
+                C81D6C432558E19274034AC9 /* 7zTypes.h */,
+                887B77885CA9A7246F32A2B2 /* LzmaDec.h */,
+                A8851AFA5B0B1D458CA017A2 /* Precomp.h */,
+                C70EF654FB51CA668A73A20A /* lzma_codec.h */,
+        ); path = Shared; sourceTree = "<group>"; };
+        B62CA165295786D5D8CA6F45 = { isa = PBXGroup; children = (
+                21FA315468E98A453E211869 /* autofit.c */,
+                D299E3B5E9E81EEAEC2A4C15 /* ftbase.c */,
+                E00F343814D9D722013863A9 /* ftbbox.c */,
+                8433727088007DA0FBDB991D /* ftbdf.c */,
+                3320D09D40BD366EC2FFAB66 /* ftbitmap.c */,
+                A739F912AFFFD78092FB5423 /* ftcid.c */,
+                22074F56F77F99821D9003C9 /* ftfstype.c */,
+                033C368E89CD0202CC4D795D /* ftgasp.c */,
+                E866E7BA886A6A0DF77A8A5F /* ftglyph.c */,
+                900A32A15D235798CE0D438E /* ftgxval.c */,
+                62A108A648AF33D8D6DE7A40 /* ftinit.c */,
+                D06264F8DDA22C9545F4B4EA /* ftmm.c */,
+                4A4A97BD0F7FC208CE807D11 /* ftotval.c */,
+                01BCE7603DCD1C4A87A16D46 /* ftpatent.c */,
+                F0E0FBC1DD1F6F846F70BF4B /* ftpfr.c */,
+                3068462E8E0E2F8C5AEBC9E0 /* ftstroke.c */,
+                7C52977EF78E02AB2121B5F2 /* ftsynth.c */,
+                422C5229A5F44882373B4961 /* fttype1.c */,
+                6792932EBADDACFC7E84A8AC /* ftwinfnt.c */,
+                58DC6DBB241649FB0E3344D9 /* ftsystem.c */,
+                69324EC758B95E45E123D7B0 /* ftdebug.c */,
+                EC4DBA8BD9A3367BE0F26C34 /* bdf.c */,
+                7D19AC34975874C78B38A48E /* ftbzip2.c */,
+                88655F7F0C26B130B4BCACCD /* ftcache.c */,
+                5EBD992120BE9C1C089CB971 /* cff.c */,
+                83D5B364190B732F44E15B80 /* type1cid.c */,
+                0ACC53302B9AAC154139781E /* ftgzip.c */,
+                877CFE58F15A61AAA9D997F3 /* ftlzw.c */,
+                38A3C4E9F5C90E8A144738E4 /* pcf.c */,
+                C55BFB05D293F280C7D3B7D7 /* pfr.c */,
+                9250888ACA2E55A8D63097DA /* psaux.c */,
+                179BFF2FAC0C48B4F418EF60 /* pshinter.c */,
+                D5F1044E8E10D87732B28E66 /* psnames.c */,
+                A3260FB285A1873FCDBFF898 /* raster.c */,
+                183F73E1C549EDDE281C4EDA /* sdf.c */,
+                E52EA6179FB5D90BE4897E95 /* sfnt.c */,
+                2A273D95CC61527A89AAAEC6 /* smooth.c */,
+                A59BB8EBAE248CE8C595E1B4 /* svg.c */,
+                BF63011CED02AEFF1ACC16B5 /* truetype.c */,
+                B931ADBC6744921D2CC4C513 /* type1.c */,
+                F9FF29F8FFCAC3EBFAF8763D /* type42.c */,
+                D995BF2F404740E8DC60C1AE /* winfnt.c */,
+        ); path = Vendor/freetype; sourceTree = "<group>"; };
+        EB35B135AF954540C9304788 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+                00A2E649E063EA359B6B89B3 /* SMS3Dmap.cpp in Sources */,
+                3D88F3F709D66CBC60A8BAEC /* smol-atlas.cpp in Sources */,
+                98AC716A10ADF66E19CD291E /* solar_track.cpp in Sources */,
+                E85C5B52DB642504AEA0EB39 /* SolTrack.c in Sources */,
+                5E88F5CF81E21DAA06370072 /* lz4.c in Sources */,
+                8DDE11230FF01AA1B33EF02F /* LzmaDec.c in Sources */,
+                71F3DEE1BDE1CD339361C09F /* MacAppDelegate.mm in Sources */,
+                5B42A0F1A4F5C4E099896F49 /* MacOpenGLView.mm in Sources */,
+                13620A60433A9BA53E4AFBE0 /* PlatformBridge.mm in Sources */,
+                BB80ACBD377E396E1600E972 /* main.m in Sources */,
+                E10A10C63887D3DBB5B215E6 /* autofit.c in Sources */,
+                581C3C2180836107C8942778 /* ftbase.c in Sources */,
+                88FD87197F132BEFF164F3D7 /* ftbbox.c in Sources */,
+                7549AEE4DD914A2258D664DC /* ftbdf.c in Sources */,
+                18BE45B1577BC479B0438D8B /* ftbitmap.c in Sources */,
+                B442EB779858B796F81E3DF6 /* ftcid.c in Sources */,
+                58E6D219A67851E142664136 /* ftfstype.c in Sources */,
+                B84D2EFD23E4660703DCE12E /* ftgasp.c in Sources */,
+                F68E1A604A8E91AA641FC19C /* ftglyph.c in Sources */,
+                D550F45BB869E2BF7E5CCFDF /* ftgxval.c in Sources */,
+                6588B88ACBF81C35804D1699 /* ftinit.c in Sources */,
+                1AD560158EF51E11CF3AD03C /* ftmm.c in Sources */,
+                E88D75D8C5A7872B623EDF7B /* ftotval.c in Sources */,
+                DE9219DBFE5FFBC0B4AB6716 /* ftpatent.c in Sources */,
+                F41542142BCEA149840280DA /* ftpfr.c in Sources */,
+                6EE6AF5F06195CD7743A4E5A /* ftstroke.c in Sources */,
+                8413A1C9F851640FB578308F /* ftsynth.c in Sources */,
+                B61697DF9AE138EAE066EED7 /* fttype1.c in Sources */,
+                882E42561042E51718D0231C /* ftwinfnt.c in Sources */,
+                75EF96E83ECE1C370C97BD9B /* ftsystem.c in Sources */,
+                1EE8CAA5FE67450AB4FC0BFD /* ftdebug.c in Sources */,
+                FEE9F0395E8379F444125E1D /* bdf.c in Sources */,
+                E96D213E6F87BE496E6FA5E2 /* ftbzip2.c in Sources */,
+                5DD2A7A1A032CA367B5E396D /* ftcache.c in Sources */,
+                025C562248B1D397ACF3FAC7 /* cff.c in Sources */,
+                9D9D519C1B38B8D1A3C47707 /* type1cid.c in Sources */,
+                5112CEDA581C988A935AA03A /* ftgzip.c in Sources */,
+                C62EA8A8C70BDCA41C4B360F /* ftlzw.c in Sources */,
+                1D9D62ADCAA0C2A0DC4F75A1 /* pcf.c in Sources */,
+                16AD52E16E94E2FDE36E78E9 /* pfr.c in Sources */,
+                10E831D6334F1206F4F41372 /* psaux.c in Sources */,
+                002AC31837C1EC2D125D2629 /* pshinter.c in Sources */,
+                4C0684D8D92F11F4377B0548 /* psnames.c in Sources */,
+                7CB6711BA5DD37A260BE72BC /* raster.c in Sources */,
+                F393105BB687B2CCC728A09A /* sdf.c in Sources */,
+                49920F7A4E0058858C54CED9 /* sfnt.c in Sources */,
+                C25C10EC4D1162F6A5BB0253 /* smooth.c in Sources */,
+                A4FA687E981A3A92D470FDE3 /* svg.c in Sources */,
+                E06D026EDF21F3C4C915DB18 /* truetype.c in Sources */,
+                73ED9A7A9E87F5812D9D75D9 /* type1.c in Sources */,
+                8329C1F0D0EDE77E1B3879B0 /* type42.c in Sources */,
+                958441F3122B8A2AF03E6CF2 /* winfnt.c in Sources */,
+        ); runOnlyForDeploymentPostprocessing = 0; };
+        A76E72D1B2876B936D097C8F = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        AC135CCA2874584F1CCE7863 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A345996D0AFD605CEC290369, A71C0518F38E3026835637F4); runOnlyForDeploymentPostprocessing = 0; };
+        5704E25460B8233E66ECF152 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = ABCD02985DC435B8F5308FF7;
+            buildPhases = (EB35B135AF954540C9304788, A76E72D1B2876B936D097C8F, AC135CCA2874584F1CCE7863);
+            buildRules = (); dependencies = (); name = "SMS3Dmap-macOS"; productName = "SMS3Dmap-macOS";
+            productReference = 229A6547ED6D3A8FEBEE0AFB; productType = "com.apple.product-type.application";
+        };
+        1CF868BBAF8D19090E5C825E = {
+            isa = PBXProject; attributes = { LastUpgradeCheck = 1500; TargetAttributes = { 5704E25460B8233E66ECF152 = { CreatedOnToolsVersion = 15.0; }; }; };
+            buildConfigurationList = 0976E49FB2C0290C474EB68E; compatibilityVersion = "Xcode 12.0"; developmentRegion = en;
+            hasScannedForEncodings = 0; knownRegions = (en, Base, zh_CN); mainGroup = A32038D2670209A7D495D150; productRefGroup = A1C4D01DB41400C0CD44FC45;
+            projectDirPath = ""; projectRoot = ""; targets = (5704E25460B8233E66ECF152);
+        };
+        0976E49FB2C0290C474EB68E = { isa = XCConfigurationList; buildConfigurations = (2285B6B75F03F3F2C522568A, E48FF2841CFB8A66FCF2D6F1); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        ABCD02985DC435B8F5308FF7 = { isa = XCConfigurationList; buildConfigurations = (A94A1E725C357C7A356C5447, 925A637C9B3E8F6DE8B84C80); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        2285B6B75F03F3F2C522568A /* Debug */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                ALWAYS_SEARCH_USER_PATHS = NO;
+                CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+                CLANG_CXX_LIBRARY = "libc++";
+                CLANG_ENABLE_OBJC_ARC = YES;
+                CLANG_WARN_NULLABILITY_COMPLETENESS = NO;
+                GCC_C_LANGUAGE_STANDARD = c11;
+                GCC_ENABLE_CPP_EXCEPTIONS = YES;
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+                MACOSX_DEPLOYMENT_TARGET = 12.0;
+                GCC_OPTIMIZATION_LEVEL = 0;
+                GCC_GENERATE_DEBUGGING_SYMBOLS = YES;
+                DEBUG_INFORMATION_FORMAT = dwarf;
+                OTHER_CPLUSPLUSFLAGS = ("-Wno-unqualified-std-cast-call", "-Wno-switch");
+            };
+            name = Debug;
+        };
+        E48FF2841CFB8A66FCF2D6F1 /* Release */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                ALWAYS_SEARCH_USER_PATHS = NO;
+                CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+                CLANG_CXX_LIBRARY = "libc++";
+                CLANG_ENABLE_OBJC_ARC = YES;
+                CLANG_WARN_NULLABILITY_COMPLETENESS = NO;
+                GCC_C_LANGUAGE_STANDARD = c11;
+                GCC_ENABLE_CPP_EXCEPTIONS = YES;
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+                MACOSX_DEPLOYMENT_TARGET = 12.0;
+                GCC_OPTIMIZATION_LEVEL = 2;
+                GCC_GENERATE_DEBUGGING_SYMBOLS = NO;
+                DEBUG_INFORMATION_FORMAT = dwarf-with-dsym;
+                OTHER_CPLUSPLUSFLAGS = ("-Wno-unqualified-std-cast-call", "-Wno-switch");
+            };
+            name = Release;
+        };
+        A94A1E725C357C7A356C5447 /* Debug */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                ALWAYS_SEARCH_USER_PATHS = NO;
+                CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+                CLANG_CXX_LIBRARY = "libc++";
+                CLANG_ENABLE_OBJC_ARC = YES;
+                CLANG_WARN_NULLABILITY_COMPLETENESS = NO;
+                GCC_C_LANGUAGE_STANDARD = c11;
+                GCC_ENABLE_CPP_EXCEPTIONS = YES;
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+                MACOSX_DEPLOYMENT_TARGET = 12.0;
+                GCC_OPTIMIZATION_LEVEL = 0;
+                GCC_GENERATE_DEBUGGING_SYMBOLS = YES;
+                DEBUG_INFORMATION_FORMAT = dwarf;
+                OTHER_CPLUSPLUSFLAGS = ("-Wno-unqualified-std-cast-call", "-Wno-switch");
+                ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+                CODE_SIGN_ENTITLEMENTS = macOS/SMS3Dmap.entitlements;
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 5;
+                ENABLE_BITCODE = NO;
+                ENABLE_HARDENED_RUNTIME = YES;
+                GCC_PREPROCESSOR_DEFINITIONS = ("$(inherited)", "SMS_MACOS=1", "GL_SILENCE_DEPRECATION=1");
+                HEADER_SEARCH_PATHS = ("$(SRCROOT)/Shared", "$(SRCROOT)/macOS", "$(SRCROOT)/Vendor/freetype/include");
+                INFOPLIST_FILE = macOS/Info.plist;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");
+                OTHER_LDFLAGS = ("-framework", Cocoa, "-framework", OpenGL, "-framework", CoreLocation, "-framework", CoreFoundation, "-liconv", "-lz");
+                PRODUCT_BUNDLE_IDENTIFIER = com.shenzhen.sms3dmap.macos;
+                PRODUCT_NAME = "SMS3Dmap-macOS";
+                VALIDATE_PRODUCT = YES;
+            };
+            name = Debug;
+        };
+        925A637C9B3E8F6DE8B84C80 /* Release */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                ALWAYS_SEARCH_USER_PATHS = NO;
+                CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+                CLANG_CXX_LIBRARY = "libc++";
+                CLANG_ENABLE_OBJC_ARC = YES;
+                CLANG_WARN_NULLABILITY_COMPLETENESS = NO;
+                GCC_C_LANGUAGE_STANDARD = c11;
+                GCC_ENABLE_CPP_EXCEPTIONS = YES;
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+                MACOSX_DEPLOYMENT_TARGET = 12.0;
+                GCC_OPTIMIZATION_LEVEL = 2;
+                GCC_GENERATE_DEBUGGING_SYMBOLS = NO;
+                DEBUG_INFORMATION_FORMAT = dwarf-with-dsym;
+                OTHER_CPLUSPLUSFLAGS = ("-Wno-unqualified-std-cast-call", "-Wno-switch");
+                ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+                CODE_SIGN_ENTITLEMENTS = macOS/SMS3Dmap.entitlements;
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 5;
+                ENABLE_BITCODE = NO;
+                ENABLE_HARDENED_RUNTIME = YES;
+                GCC_PREPROCESSOR_DEFINITIONS = ("$(inherited)", "SMS_MACOS=1", "GL_SILENCE_DEPRECATION=1", "NDEBUG=1");
+                HEADER_SEARCH_PATHS = ("$(SRCROOT)/Shared", "$(SRCROOT)/macOS", "$(SRCROOT)/Vendor/freetype/include");
+                INFOPLIST_FILE = macOS/Info.plist;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");
+                OTHER_LDFLAGS = ("-framework", Cocoa, "-framework", OpenGL, "-framework", CoreLocation, "-framework", CoreFoundation, "-liconv", "-lz");
+                PRODUCT_BUNDLE_IDENTIFIER = com.shenzhen.sms3dmap.macos;
+                PRODUCT_NAME = "SMS3Dmap-macOS";
+                VALIDATE_PRODUCT = YES;
+            };
+            name = Release;
+        };
+    };
+    rootObject = 1CF868BBAF8D19090E5C825E;
+}

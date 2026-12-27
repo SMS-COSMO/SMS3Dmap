@@ -1,0 +1,979 @@
+--- a/Shared/SMS3Dmap.cpp
++++ b/Shared/SMS3Dmap.cpp
+@@ -13,7 +13,7 @@
+ #include<iostream>
+ //#include"test.h"
+ using namespace std;
+-#if !defined(__EMSCRIPTEN__)
++#if !defined(__EMSCRIPTEN__) && !defined(SMS_IOS) && !defined(SMS_MACOS)
+ // EGL 相关全局状态（wasm 不使用：上下文由 JS 画布创建）
+ EGLDisplay display=EGL_NO_DISPLAY;
+ EGLSurface surface=EGL_NO_SURFACE;
+@@ -63,10 +63,10 @@
+             if(click_UI.interact(pos))return;
+             if(player.mode!=gamemode::creative)return;
+             
+-#if defined(_WIN32)||defined(SMS_WEB)//挖掘鼠标指向的方块
++#if defined(_WIN32)||defined(SMS_WEB)||defined(SMS_MACOS)//挖掘鼠标指向的方块
+             auto block_pos=point_block(vec3(player.camera_position)+vec3{0,sight_height,0},player.direction,0,0);
+             if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
+-#elif defined(__ANDROID__)||defined(__OHOS__)//将鼠标指向的方块设置为方块
++#elif defined(__ANDROID__)||defined(__OHOS__)||defined(SMS_IOS)//将鼠标指向的方块设置为方块
+             auto block_pos=point_block(vec3(player.camera_position)+vec3{0,sight_height,0},player.direction,1,0);
+             if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
+ #endif
+@@ -91,16 +91,16 @@
+     }
+     void second_click(){//鼠标右键/第二根手指按下
+         if(stage.page!=Page::world||player.mode!=gamemode::creative)return;
+-#if defined(_WIN32)||defined(SMS_WEB)//将鼠标指向的方块设置为方块
++#if defined(_WIN32)||defined(SMS_WEB)||defined(SMS_MACOS)//将鼠标指向的方块设置为方块
+         auto block_pos=point_block(vec3(player.camera_position)+vec3{0,sight_height,0},player.direction,1,0);
+         if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::unknown,0});//BlockType(rand()%(int(BlockType::COUNT)-1)+1)
+-#elif defined(__ANDROID__)||defined(__OHOS__)// 挖掘鼠标指向的方块
++#elif defined(__ANDROID__)||defined(__OHOS__)||defined(SMS_IOS)// 挖掘鼠标指向的方块
+         auto block_pos=point_block(vec3(player.camera_position)+vec3{0,sight_height,0},player.direction,0,0);
+         if(block_pos)chunks.write(block_pos->x,block_pos->y,block_pos->z,{BlockType::air,0});
+ #endif
+     }
+ }gp;
+-#if !defined(__EMSCRIPTEN__)
++#if !defined(__EMSCRIPTEN__) && !defined(SMS_IOS) && !defined(SMS_MACOS)
+ // EGL 初始化工具（桌面/Android/OHOS 使用；wasm 由 JS 侧直接建 WebGL2 上下文）
+ /// <summary>
+ /// 取得并初始化一个可用的 EGLDisplay
+@@ -297,7 +297,7 @@
+     surface=EGL_NO_SURFACE;
+     context=EGL_NO_CONTEXT;
+ }
+-#endif // !__EMSCRIPTEN__
++#endif // !__EMSCRIPTEN__ && !SMS_IOS && !SMS_MACOS
+ 
+ #ifdef _WIN32
+ #include <Windows.h>
+@@ -620,6 +620,434 @@
+ #endif
+     }
+ }
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++
++// Apple 平台由原生视图在主线程驱动，图形上下文与 drawable 由宿主持有。
++namespace {
++std::atomic<bool> g_ios_active{true};
++std::atomic<bool> g_ios_ready{false};
++std::atomic<int> g_ios_width{0};
++std::atomic<int> g_ios_height{0};
++std::string g_ios_error;
++sms::mutex g_ios_touch_mutex;
++
++struct IOSPendingTouch {
++    int action=0;
++    int changed=0;
++    vector<SMS3DTouchPoint> points;
++};
++vector<IOSPendingTouch> g_ios_touches;
++#if defined(SMS_MACOS)
++ivec2 g_mac_left_start;
++ivec2 g_mac_right_start;
++#endif
++
++std::atomic<bool> g_ios_text_active{false};
++std::atomic<uint32_t> g_ios_text_revision{0};
++std::atomic<uint32_t> g_ios_keyboard_request{0};
++sms::mutex g_ios_text_mutex;
++std::string g_ios_text_mirror;
++
++enum class IOSTextOpType { SetText,Submit,Cancel };
++struct IOSTextOp {
++    IOSTextOpType type;
++    std::string text;
++    int cursor=0;
++};
++sms::mutex g_ios_text_op_mutex;
++vector<IOSTextOp> g_ios_text_ops;
++
++ivec2 IOSToInternal(float x,float y) {
++    return ivec2(int(x-window_width/2.0f),int(window_height/2.0f-y));
++}
++
++void IOSApplyTouch(const IOSPendingTouch& touch) {
++    if(touch.points.empty())return;
++    int changed=touch.changed;
++    if(changed<0||changed>=int(touch.points.size()))changed=0;
++    const auto& point=touch.points[changed];
++    switch(touch.action) {
++    case SMS3DTouchDown: {
++        const ivec2 pos=IOSToInternal(point.x,point.y);
++        player.ms[point.id]={true,chrono::steady_clock::now(),pos,pos};
++        break;
++    }
++    case SMS3DTouchMove:
++        for(const auto& p:touch.points) {
++            auto it=player.ms.find(p.id);
++            if(it!=player.ms.end())it->second.this_pos=IOSToInternal(p.x,p.y);
++        }
++        break;
++    case SMS3DTouchUp: {
++        auto it=player.ms.find(point.id);
++        if(it==player.ms.end())return;
++        const auto duration=chrono::duration<double>(chrono::steady_clock::now()-it->second.downTime).count();
++        if(it->second.this_pos==it->second.last_pos) {
++            if(duration<0.3)gp.first_click(it->second.this_pos);
++            else gp.second_click();
++        }
++        it->second.pressing=false;
++        break;
++    }
++    case SMS3DTouchCancel:
++        player.ms.clear();
++        player.ms[0]={};
++        player.ms[1]={};
++        player.lateral=player.advance=0;
++        break;
++    default:break;
++    }
++}
++
++void IOSApplyTouches() {
++    vector<IOSPendingTouch> batch;
++    {
++        lock_guard<sms::mutex> lock(g_ios_touch_mutex);
++        batch.swap(g_ios_touches);
++    }
++    for(const auto& touch:batch)IOSApplyTouch(touch);
++}
++
++size_t IOSUtf8CodepointCount(const string& text) {
++    try { return convert_encoding<u32string>(text,UTF_8,UTF_32).size(); }
++    catch(...) { return text.size(); }
++}
++
++void IOSRefreshTextMirror() {
++    lock_guard<sms::mutex> lock(g_ios_text_mutex);
++    g_ios_text_mirror=stage.input.read();
++}
++
++void IOSApplyText() {
++    vector<IOSTextOp> ops;
++    {
++        lock_guard<sms::mutex> lock(g_ios_text_op_mutex);
++        ops.swap(g_ios_text_ops);
++    }
++    for(const auto& op:ops) {
++        if(!stage.input.on.load())continue;
++        switch(op.type) {
++        case IOSTextOpType::SetText:
++            if(stage.input.content==nullptr)break;
++            stage.input.write(op.text);
++            stage.input.cursor=IOSUtf8CodepointCount(op.text.substr(0,clamp<int>(op.cursor,0,op.text.size())));
++            break;
++        case IOSTextOpType::Submit: {
++            string text=stage.input.read();
++            while(!text.empty()&&(text.back()=='\n'||text.back()=='\r'))text.pop_back();
++            if(stage.page==Page::world) {
++                try { command_compliter(text); }
++                catch(const exception& e) {
++                    stage.world.message.set(e.what(),"指令错误",{Config::confirm,Config::error});
++                }
++            }
++            end_text_input(stage.page==Page::world);
++            break;
++        }
++        case IOSTextOpType::Cancel:
++            end_text_input(true);
++            break;
++        }
++        if(stage.input.on.load())IOSRefreshTextMirror();
++    }
++}
++} // namespace
++
++void set_text_input(string text,Encoding encoding) {
++    if(stage.input.content==nullptr)return;
++    text=convert_encoding(text,encoding,UTF_8);
++    stage.input.write(text);
++    stage.input.cursor=IOSUtf8CodepointCount(text);
++    IOSRefreshTextMirror();
++    g_ios_text_revision.fetch_add(1);
++}
++
++void start_text_input(string* content) {
++    const bool was_active=stage.input.on.load();
++    const bool rebind=content!=nullptr;
++    if(rebind) {
++        stage.input.content=content;
++        set_text_input(*content,UTF_8);
++    }
++    else if(stage.input.content==nullptr)throw runtime_error("错误：在未绑定输入文本时尝试开始输入");
++    stage.input.on=true;
++    g_ios_text_active.store(true);
++    if(!was_active||rebind) {
++        IOSRefreshTextMirror();
++        g_ios_text_revision.fetch_add(1);
++    }
++    g_ios_keyboard_request.fetch_add(1);
++}
++
++void clear_text_input() {
++    stage.input.write("");
++    stage.input.cursor=0;
++    IOSRefreshTextMirror();
++    g_ios_text_revision.fetch_add(1);
++}
++
++void end_text_input(bool clear) {
++    if(clear)clear_text_input();
++    stage.input.on=false;
++    stage.input.content=nullptr;
++    stage.input.cursor=0;
++    g_ios_text_active.store(false);
++    IOSRefreshTextMirror();
++    g_ios_text_revision.fetch_add(1);
++}
++
++void renderFrame(bool interact) {
++    const int width=g_ios_width.load();
++    const int height=g_ios_height.load();
++    if(width<=0||height<=0)return;
++    window_width=width;
++    window_height=height;
++    aspect=float(width)/height;
++    Draw(interact);
++}
++
++extern "C" {
++
++void SMS3DSetPaths(const char* resourcePath,const char* documentsPath) {
++    g_bundle_path=resourcePath?resourcePath:"";
++    g_path=documentsPath?documentsPath:"";
++    g_epath=documentsPath?documentsPath:"";
++    std::error_code ec;
++    fs::create_directories(g_path,ec);
++}
++
++bool SMS3DStart(int width,int height) {
++    if(g_ios_ready.load()) {
++        SMS3DResize(width,height);
++        return true;
++    }
++    g_ios_error.clear();
++    g_ios_width.store(width);
++    g_ios_height.store(height);
++    try {
++        player.init();
++        window_width=width;
++        window_height=height;
++        aspect=float(width)/height;
++        glViewport(0,0,width,height);
++        // Apple 图形后端统一使用 TriVBO，避免依赖 ES 3.1 或桌面 GL 4.1。
++        GLES_minor_version=0;
++        player.vy=0;
++        if(!fs::exists(ePath("player_data.json")))player.position=world_spawn;
++        Init();
++        g_ios_active.store(true);
++        g_ios_ready.store(true);
++        const GLubyte* version=glGetString(GL_VERSION);
++        LOGI("SMS3Dmap Apple initialized: %s",version?reinterpret_cast<const char*>(version):"unknown");
++        return true;
++    }
++    catch(const exception& e) {
++        g_ios_error=e.what();
++        LOGE("SMS3Dmap Apple initialization failed: %s",g_ios_error.c_str());
++    }
++    catch(...) {
++        g_ios_error="未知初始化错误";
++        LOGE("SMS3Dmap Apple initialization failed with an unknown error");
++    }
++    g_ios_ready.store(false);
++    return false;
++}
++
++void SMS3DStop(void) {
++    SMS3DSetActive(false);
++    g_ios_ready.store(false);
++}
++
++void SMS3DSetActive(bool active) {
++    g_ios_active.store(active);
++    if(!active) {
++        IOSPendingTouch cancel;
++        cancel.action=SMS3DTouchCancel;
++        cancel.points.push_back({0,0,0});
++        IOSApplyTouch(cancel);
++#if defined(SMS_MACOS)
++        SMS3DMacReleaseKeys();
++#endif
++        if(g_ios_ready.load()) {
++            user_data.save();
++            chunks.save();
++        }
++    }
++}
++
++void SMS3DResize(int width,int height) {
++    g_ios_width.store(width);
++    g_ios_height.store(height);
++}
++
++void SMS3DRender(void) {
++    if(!g_ios_ready.load()||!g_ios_active.load())return;
++    IOSApplyText();
++    IOSApplyTouches();
++    renderFrame(true);
++}
++
++bool SMS3DIsReady(void) {
++    return g_ios_ready.load();
++}
++
++const char* SMS3DLastError(void) {
++    return g_ios_error.c_str();
++}
++
++void SMS3DTouch(int action,int changedIndex,const SMS3DTouchPoint* points,int count) {
++    if(points==nullptr||count<=0||!g_ios_ready.load())return;
++    IOSPendingTouch touch;
++    touch.action=action;
++    touch.changed=changedIndex;
++    touch.points.assign(points,points+count);
++    lock_guard<sms::mutex> lock(g_ios_touch_mutex);
++    if(g_ios_touches.size()>64)g_ios_touches.erase(g_ios_touches.begin());
++    g_ios_touches.push_back(std::move(touch));
++}
++
++#if defined(SMS_MACOS)
++static ivec2 SMSMacPosition(float x,float y) {
++    return IOSToInternal(x,y);
++}
++
++void SMS3DMacMouseMove(float x,float y) {
++    if(!g_ios_ready.load())return;
++    player.ms[0].this_pos=SMSMacPosition(x,y);
++}
++
++void SMS3DMacMouseDown(float x,float y,bool rightButton) {
++    if(!g_ios_ready.load())return;
++    const ivec2 pos=SMSMacPosition(x,y);
++    if(rightButton) {
++        g_mac_right_start=pos;
++    }
++    else {
++        g_mac_left_start=pos;
++        player.ms[0]={true,chrono::steady_clock::now(),pos,pos};
++        slip_UI.press_handled=false;
++    }
++}
++
++void SMS3DMacMouseUp(float x,float y,bool rightButton) {
++    if(!g_ios_ready.load())return;
++    const ivec2 pos=SMSMacPosition(x,y);
++    player.ms[0].this_pos=pos;
++    if(rightButton) {
++        if(pos==g_mac_right_start)gp.second_click();
++        return;
++    }
++    player.ms[0].pressing=false;
++    if(pos!=g_mac_left_start)return;
++    if(!slip_UI.press_handled)slip_UI.click(pos);
++    gp.first_click(pos);
++}
++
++void SMS3DMacScroll(float delta) {
++    player.wheel+=int(delta*WHEEL_DELTA);
++}
++
++void SMS3DMacKey(int key,bool down) {
++    if(!g_ios_ready.load())return;
++    if(!down) {
++        switch(key) {
++        case SMS3DMacKeyW:player.w_pressing=false;break;
++        case SMS3DMacKeyA:player.a_pressing=false;break;
++        case SMS3DMacKeyS:player.s_pressing=false;break;
++        case SMS3DMacKeyD:player.d_pressing=false;break;
++        case SMS3DMacKeySpace:player.space_pressing=false;break;
++        case SMS3DMacKeyShift:
++            player.shift_pressing=false;
++            if(player.mode==gamemode::visitor)sight_height=1.62;
++            break;
++        case SMS3DMacKeyT:
++        case SMS3DMacKeySlash:
++            if(stage.page==Page::world&&!stage.input.on) {
++                if(key==SMS3DMacKeySlash)stage.world.chat_text.write("/");
++                start_text_input(stage.world.chat_text.get());
++            }
++            break;
++        default:break;
++        }
++        return;
++    }
++    if(stage.page!=Page::world||stage.input.on)return;
++    switch(key) {
++    case SMS3DMacKeyW:player.w_pressing=true;break;
++    case SMS3DMacKeyA:player.a_pressing=true;break;
++    case SMS3DMacKeyS:player.s_pressing=true;break;
++    case SMS3DMacKeyD:player.d_pressing=true;break;
++    case SMS3DMacKeySpace:
++        if(!player.space_pressing)player_jump_press();
++        player.space_pressing=true;
++        break;
++    case SMS3DMacKeyShift:
++        player.shift_pressing=true;
++        if(player.mode==gamemode::visitor&&!(player.visitor_flight&&!stage.settings.sneak_to_floor))sight_height=1.27;
++        break;
++    default:break;
++    }
++}
++
++void SMS3DMacReleaseKeys(void) {
++    player.w_pressing=false;
++    player.a_pressing=false;
++    player.s_pressing=false;
++    player.d_pressing=false;
++    player.space_pressing=false;
++    player.shift_pressing=false;
++    player.ms[0].pressing=false;
++    if(player.mode==gamemode::visitor)sight_height=1.62;
++}
++#endif
++
++bool SMS3DTextInputActive(void) {
++    return g_ios_text_active.load();
++}
++
++uint32_t SMS3DTextInputRevision(void) {
++    return g_ios_text_revision.load();
++}
++
++uint32_t SMS3DTextInputKeyboardRequest(void) {
++    return g_ios_keyboard_request.load();
++}
++
++const char* SMS3DTextInputText(void) {
++    static thread_local string text;
++    {
++        lock_guard<sms::mutex> lock(g_ios_text_mutex);
++        text=g_ios_text_mirror;
++    }
++    return text.c_str();
++}
++
++void SMS3DTextInputUpdate(const char* utf8Text,int cursorByteOffset) {
++    if(!g_ios_text_active.load())return;
++    IOSTextOp op{IOSTextOpType::SetText,utf8Text?utf8Text:"",cursorByteOffset};
++    lock_guard<sms::mutex> lock(g_ios_text_op_mutex);
++    if(g_ios_text_ops.size()>32)g_ios_text_ops.erase(g_ios_text_ops.begin());
++    g_ios_text_ops.push_back(std::move(op));
++}
++
++void SMS3DTextInputSubmit(void) {
++    if(!g_ios_text_active.load())return;
++    lock_guard<sms::mutex> lock(g_ios_text_op_mutex);
++    g_ios_text_ops.push_back({IOSTextOpType::Submit,{},{}});
++}
++
++void SMS3DTextInputCancel(void) {
++    if(!g_ios_text_active.load())return;
++    lock_guard<sms::mutex> lock(g_ios_text_op_mutex);
++    g_ios_text_ops.push_back({IOSTextOpType::Cancel,{},{}});
++}
++
++void SMS3DSetKeyboardHeight(int height) {
++    stage.keyboardHeight.store(height);
++}
++
++} // extern "C"
++
+ #elif defined(__OHOS__)
+ 
+ // ===================== HarmonyOS 入口 =====================
+--- a/Shared/world_data.h
++++ b/Shared/world_data.h
+@@ -71,6 +71,29 @@
+ struct android_app* g_app=nullptr;
+ JavaVM* g_javaVM=nullptr;
+ jobject g_activity=nullptr;
++#define default_font UTF_8
++#define WHEEL_DELTA 120
++
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++#include <unistd.h>
++#include <cstdarg>
++#include <cstdio>
++#if defined(SMS_MACOS)
++#include "MacBridge.h"
++#else
++#include "SMS3DBridge.h"
++#endif
++inline void ios_log(FILE* stream,const char* fmt,...) {
++    va_list args;
++    va_start(args,fmt);
++    vfprintf(stream,fmt,args);
++    va_end(args);
++    fputc('\n',stream);
++}
++#define LOGI(...) ios_log(stdout,__VA_ARGS__)
++#define LOGE(...) ios_log(stderr,__VA_ARGS__)
++bool region_inited=false;
++counting_semaphore<3> region_init(0);
+ #define default_font UTF_8
+ #define WHEEL_DELTA 120
+ 
+@@ -375,8 +398,9 @@
+ using Chunk=array<array<array<Block,16>,128>,16>;
+ 
+ inline int first_run;//程序于下载后初始化程度。0->首次运行，1->区块文件已从assets中加载
+-inline string g_path;//内部文件储存路径，Windows中为空，表示相对路径
+-inline string g_epath;//应用专属外部存储路径
++inline string g_path;//可写数据目录，Windows中为空，表示相对路径
++inline string g_epath;//用户配置、点位与日志目录
++inline string g_bundle_path;//iOS 只读资源包目录，其他平台为空
+ inline const int max_chunks_size=512;//内存中最大区块数
+ inline const int max_chunk_size=256;
+ inline const string chunk_extension=".cck";//区块文件扩展名
+@@ -411,7 +435,7 @@
+ fs::path Path(string p){ return fs::path(g_path)/fs::path(p); }
+ fs::path ePath(string p){ return fs::path(g_epath)/fs::path(p); }
+ 
+-// ==================== Android 定位（LocationManager，不依赖 Google Play） ====================
++// ==================== 移动端定位（Android LocationManager / iOS CoreLocation） ====================
+ struct Gps_Fix{
+     bool ready=false;
+     double lat=0.0,lng=0.0;
+@@ -441,6 +465,20 @@
+         f.lat=callAndroid<double>("getLatitude");
+         f.lng=callAndroid<double>("getLongitude");
+         f.accuracy=double(callAndroid<float>("getAccuracy"));
++    }
++    gps_fix=f;
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++    static bool started=false;
++    if(!started){
++        started=true;
++        SMS3DStartLocationUpdates();
++    }
++    Gps_Fix f;
++    f.ready=SMS3DLocationReady();
++    if(f.ready){
++        f.lat=SMS3DLocationLatitude();
++        f.lng=SMS3DLocationLongitude();
++        f.accuracy=SMS3DLocationAccuracy();
+     }
+     gps_fix=f;
+ #elif defined(__EMSCRIPTEN__)
+@@ -578,8 +616,8 @@
+ 
+ inline void Log(const string& message){
+     ofstream fout(ePath("log.txt"),ios::app);
+-#if defined(__OHOS__)
+-    // OHOS 的 libc++ 未提供 std::format，改用 C 时间格式化，避免为一行日志引入依赖。
++#if defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS)
++    // 移动平台 libc++ 的 std::format 支持不一致，统一使用 C 时间格式化。
+     const chrono::system_clock::time_point now=chrono::system_clock::now();
+     const time_t seconds=chrono::system_clock::to_time_t(now);
+     tm local_time{};
+@@ -752,7 +790,7 @@
+ #ifndef ICONV_CONST
+ #   ifdef _WIN32
+ #       define ICONV_CONST const
+-#   elif defined(__ANDROID__) || defined(__OHOS__)
++#   elif defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS)
+ #       define ICONV_CONST
+ #   endif
+ #endif
+@@ -1308,7 +1346,7 @@
+     int& view_distance=::view_distance;
+ 
+     void save() const {
+-#if defined(__ANDROID__) || defined(__OHOS__)
++#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS)
+         if(g_epath.empty()) return;
+ #endif
+         json j;
+@@ -1741,7 +1779,7 @@
+ }
+ optional<float>s_f(string value){
+     float result;
+-#if defined(__ANDROID__) || defined(__OHOS__)
++#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS)
+     // 在移动端上，使用 C 标准库函数作为替代（libc++ 的浮点 from_chars 支持不一致）
+     char* endPtr;
+     result=std::strtof(value.data(),&endPtr);
+@@ -1798,6 +1836,9 @@
+ #elif defined(__ANDROID__)
+     string Text=convert_encoding(text,encoding,UTF_8);
+     return callAndroid<void>("copyTextToClipboard",Text);
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++    const string utf8=convert_encoding(text,encoding,UTF_8);
++    return SMS3DCopyTextToClipboard(utf8.c_str());
+ #elif defined(__OHOS__)
+     // 鸿蒙原生剪贴板：OH_Pasteboard + UDMF 纯文本
+     return sms3d::ClipboardSetText(convert_encoding(text,encoding,UTF_8));
+@@ -1945,6 +1986,8 @@
+ #elif defined(__OHOS__)
+     // 文件选择器属于下一阶段的系统能力对接（@ohos.file.picker），本阶段先返回空。
+     return {};
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++    return {};
+ #elif defined(__EMSCRIPTEN__)
+     return {};
+ #endif
+@@ -1975,6 +2018,8 @@
+     return convert_encoding(result,UTF_16,UTF_8);
+ #elif defined(__ANDROID__)
+     return callAndroid<string>("getTextFromClipboard");
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++    return string(SMS3DGetTextFromClipboard());
+ #elif defined(__OHOS__)
+     // 鸿蒙原生剪贴板：OH_Pasteboard + UDMF 纯文本
+     return sms3d::ClipboardGetText();
+@@ -1989,6 +2034,13 @@
+ }
+ bool importFile(const string& mimeType="text/*") {
+     return callAndroid<void>("importFile",mimeType);
++}
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++inline bool shareFile(const fs::path& path) {
++    return SMS3DShareFile(path.string().c_str());
++}
++inline void importFile() {
++    SMS3DPickTextFiles();
+ }
+ #endif
+ 
+--- a/Shared/renderAPI.h
++++ b/Shared/renderAPI.h
+@@ -1,6 +1,13 @@
+ #pragma once
+ //#include"esUtil.h"
+-#if defined(__EMSCRIPTEN__)
++#if defined(SMS_IOS)
++#include <OpenGLES/ES3/gl.h>
++#include <OpenGLES/ES3/glext.h>
++#include <dlfcn.h>
++#elif defined(SMS_MACOS)
++#include <OpenGL/gl3.h>
++#include <dlfcn.h>
++#elif defined(__EMSCRIPTEN__)
+ // 网页端：没有 EGL，WebGL2 上下文由 JS 侧画布创建
+ #include <GLES3/gl32.h>
+ #else
+@@ -40,6 +47,8 @@
+     return (INT_PTR)ret>32;
+ #elif defined(__ANDROID__)
+     return callAndroid<void>("openUrl",url);
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++    return SMS3DOpenExternalURL(url.c_str());
+ #elif defined(SMS_WEB)
+     return EM_ASM_INT({
+         if(typeof Module!=='undefined'&&Module.webOpenUrl)
+@@ -73,14 +82,24 @@
+ void start_text_input(string* content=nullptr);//将输入结果绑定至content指针，开始输入模式
+ void clear_text_input();//清空绑定的文本与系统输入流
+ void end_text_input(bool clear=false);//解绑content指针，结束输入。clear表示是否在解绑前清空文本
+-#if !defined(__EMSCRIPTEN__)
++#if !defined(__EMSCRIPTEN__) && !defined(SMS_IOS) && !defined(SMS_MACOS)
+ extern EGLNativeWindowType nativeWindow;
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++inline void* ios_gl_get_proc_address(const char* name){ return dlsym(RTLD_DEFAULT,name); }
++#define eglGetProcAddress ios_gl_get_proc_address
++// iOS 最高提供 ES 3.0；ES 3.1 的分离式顶点属性路径在 init_persistent_core 中禁用。
++inline void ios_glBindVertexBuffer(GLuint,GLuint,GLintptr,GLsizei){}
++inline void ios_glVertexAttribIFormat(GLuint,GLuint,GLenum,GLuint){}
++inline void ios_glVertexAttribBinding(GLuint,GLuint){}
++inline void ios_glVertexBindingDivisor(GLuint,GLuint){}
++#define glBindVertexBuffer ios_glBindVertexBuffer
++#define glVertexAttribIFormat ios_glVertexAttribIFormat
++#define glVertexAttribBinding ios_glVertexAttribBinding
++#define glVertexBindingDivisor ios_glVertexBindingDivisor
+ #else
+ // wasm 没有 EGL 扩展查询入口：返回空指针让 CompatBufferStorage 走 glBufferData 回退
+ inline void* web_gl_get_proc_address(const char*){ return nullptr; }
+ #define eglGetProcAddress web_gl_get_proc_address
+-// WebGL2 只到 ES 3.0：没有 glBindVertexBuffer（ES3.1）。该路径在 wasm 上不会被执行，
+-// 这里给出空实现避免链接失败。
+ inline void web_glBindVertexBuffer(GLuint,GLuint,GLintptr,GLsizei){}
+ #define glBindVertexBuffer web_glBindVertexBuffer
+ #endif
+@@ -141,6 +160,30 @@
+ vector<string> listAssets(string dirName){
+     auto result=sms3d::RawFileAsset::List(dirName);
+     if(result.empty())throw runtime_error("Failed to open rawfile dir: "+dirName);
++    return result;
++}
++
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++
++std::vector<uint8_t> loadAsset(const char* filename){
++    const fs::path path=fs::path(g_bundle_path)/fs::path(filename);
++    ifstream fin(path,ios::binary);
++    if(!fin)throw runtime_error(std::string("Failed to open bundled asset: ")+filename);
++    return vector<uint8_t>(istreambuf_iterator<char>(fin),istreambuf_iterator<char>());
++}
++
++std::string loadTextAsset(const char* filename){
++    auto data=loadAsset(filename);
++    return std::string(data.begin(),data.end());
++}
++
++vector<string> listAssets(string dirName){
++    const fs::path dir=fs::path(g_bundle_path)/fs::path(dirName);
++    if(!fs::is_directory(dir))throw runtime_error("Failed to open bundled asset dir: "+dirName);
++    vector<string> result;
++    for(const auto& entry:fs::directory_iterator(dir))
++        if(entry.is_regular_file())result.push_back(entry.path().filename().string());
++    sort(result.begin(),result.end());
+     return result;
+ }
+ 
+@@ -220,14 +263,29 @@
+ }
+ 
+ string readShaderFile(const string& filename){
+-#if defined(__ANDROID__) || defined(__OHOS__)
+-    // 从 assets / rawfile 加载
+-    return loadTextAsset(("shaders/"+filename).c_str());
++    string source;
++#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS)
++    // 从 assets / rawfile / Apple Bundle 加载
++    source=loadTextAsset(("shaders/"+filename).c_str());
+ #else
+     ifstream file(fs::path("shaders")/fs::path(filename));
+     if(!file.is_open())throw runtime_error("无法打开着色器文件");
+-    return string((istreambuf_iterator<char>(file)),istreambuf_iterator<char>());// 使用迭代器构造字符串
++    source=string((istreambuf_iterator<char>(file)),istreambuf_iterator<char>());
+ #endif
++#if defined(SMS_MACOS)
++    const string esVersion="#version 300 es";
++    if(source.compare(0,esVersion.size(),esVersion)==0)
++        source="#version 150"+source.substr(esVersion.size());
++    istringstream input(source);
++    ostringstream output;
++    string line;
++    while(getline(input,line)) {
++        if(line.rfind("precision ",0)==0)continue;
++        output<<line<<'\n';
++    }
++    source=output.str();
++#endif
++    return source;
+ }
+ 
+ GLuint LoadShader(GLenum type,const string& filename)//加载并编译着色器
+@@ -331,7 +389,11 @@
+ 
+ /// @brief glBufferStorage / glBufferStorageEXT 的函数指针类型
+ /// @note 用 GL_APIENTRYP 保持与平台调用约定一致，避免直接写裸函数指针导致栈损坏
++#if defined(SMS_MACOS)
++typedef void (*PFN_CompatBufferStorage)(GLenum,GLsizeiptr,const void*,GLbitfield);
++#else
+ typedef void (GL_APIENTRYP PFN_CompatBufferStorage)(GLenum,GLsizeiptr,const void*,GLbitfield);
++#endif
+ 
+ /// @brief 解析 buffer_storage 入口：优先核心名，其次 EXT 后缀名
+ /// @return 解析到的函数指针；当前驱动都不支持时返回 nullptr
+@@ -439,7 +501,7 @@
+     }
+ 
+     /// <summary>
+-    /// 清空所有 GPU 侧句柄与容量缓存，供 EGL 上下文重建后调用。
++    /// 清空所有 GPU 侧句柄与容量缓存，供图形上下文重建后调用。
+     /// </summary>
+     /// <remarks>
+     /// 旧 EGL context 销毁后这些名字全部失效，且新上下文里的同名对象可能已被
+@@ -488,7 +550,7 @@
+             string Path=(fs::path("textures")/fs::path("block")/fs::path(to_str(i)+".png")).string();
+ 
+             uint8_t* data;
+-#if defined(__ANDROID__) || defined(__OHOS__)
++#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS)
+             try{
+                 vector<uint8_t> pngData=loadAsset(Path.c_str());
+                 data=stbi_load_from_memory(pngData.data(),pngData.size(),
+@@ -681,9 +743,8 @@
+     /// @note 先尝试带 GL_MAP_COHERENT_BIT 的映射，不支持时重做 glBufferStorage 去掉该位，
+     ///       改为每帧写完显式 glFlushMappedBufferRange。失败分支会就地回收半成品资源。
+     bool init_persistent_core(){
+-#if defined(__EMSCRIPTEN__)
+-        // WebGL2 只到 ES 3.0：没有 glBindVertexBuffer / glVertexAttribIFormat 等 3.1 入口，
+-        // 该路径在 wasm 上不可用，直接返回失败让调用方回落 TriVBO。
++#if defined(__EMSCRIPTEN__) || defined(SMS_IOS) || defined(SMS_MACOS)
++        // WebGL2、iOS 与 macOS 后端统一使用兼容性更好的 TriVBO 路径。
+         return false;
+ #else
+         slot_bytes=FaceBufPolicy::kSlotMinBytes;// 初始 12MB，运行中按实测峰值扩容
+@@ -1022,7 +1083,7 @@
+ public:
+     int init()// 初始化函数：创建着色器程序并设置渲染状态
+     {
+-        reset_gpu_state();// 灭屏恢复会重建 EGL 上下文，必须先丢弃上一代失效的句柄与容量缓存
++        reset_gpu_state();// 灭屏恢复会重建图形上下文，必须先丢弃上一代失效的句柄与容量缓存
+         CreateProgram(program,"3DFace.vert","3DFace.frag");
+         // 获取uniform位置
+         MVP_loc=GetUniformLocation(program,"MVP");
+@@ -1693,7 +1754,7 @@
+         if(preload_loaded)return !preload_chars.empty();
+         preload_loaded=true;
+         try{
+-#if defined(__ANDROID__) || defined(__OHOS__)
++#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS)
+             auto data=loadAsset("preload_chars.txt");
+             string text(data.begin(),data.end());
+ #else
+@@ -1882,7 +1943,7 @@
+     void init(){
+         if(!inited){
+             if(FT_Init_FreeType(&ft))throw runtime_error("无法初始化FreeType库");
+-#if defined(__ANDROID__) || defined(__OHOS__)
++#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS)
+             fontData=loadAsset("freetype/simhei.ttf");
+ #else
+             {
+@@ -3054,7 +3115,7 @@
+     int w=0,h=0,ch=0;
+     uint8_t* data=nullptr;
+ 
+-#if defined(__ANDROID__) || defined(__OHOS__)
++#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS)
+     try{
+         vector<uint8_t> png=loadAsset(full.string().c_str());
+         data=stbi_load_from_memory(png.data(),(int)png.size(),&w,&h,&ch,4);
+@@ -3139,7 +3200,7 @@
+     // 启用混合以正确呈现带透明通道的文字纹理
+     glEnable(GL_BLEND);
+     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+-#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_WEB)
++#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS) || defined(SMS_WEB)
+     // 触发条件：从未初始化过，或本地数据版本与当前程序版本不一致。
+     // 用 != 而非 >：降级安装时同样重新同步，此时 asset 内数据与安装包一致，覆盖无害。
+     // 不能复用 first_run 承载这个语义：SMS3Dmap.cpp 中仍靠它判断是否首次运行以决定日志输出。
+@@ -3219,7 +3280,7 @@
+     region_inited=true;
+ #endif
+     // 定位锚点：首次运行把 assets 中的表复制到外部目录（与点位数据一起维护），随后读取
+-#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_WEB)
++#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS) || defined(SMS_MACOS) || defined(SMS_WEB)
+     try{
+         if(!fs::exists(ePath("location_anchors.json"))){
+             auto data=loadAsset("location_anchors.json");
+@@ -3697,7 +3758,7 @@
+ #endif
+ #if defined(_WIN32)&&!defined(mobile_debug)
+         pad=max(pad,6);
+-#elif defined(__ANDROID__)||defined(mobile_debug)||defined(__OHOS__)||defined(__EMSCRIPTEN__)
++#elif defined(__ANDROID__)||defined(mobile_debug)||defined(__OHOS__)||defined(__EMSCRIPTEN__)||defined(SMS_IOS)
+         pad*=160.0/96;// 移动端（含网页端）按 160dpi 基准放大 UI 间距
+ #endif
+         height=pad*3;
+@@ -4740,7 +4801,7 @@
+                         stage.settings.message.set_consistent_time(1);
+                         break;
+                     }
+-#elif defined(__ANDROID__)
++#elif defined(__ANDROID__) || defined(SMS_IOS) || defined(SMS_MACOS)
+                     case 1:{//分享至其他应用
+                         if(shareFile(ePath("location.txt").string())){
+                             stage.settings.message.set("已成功分享","提示",{Config::confirm,Config::consistent});
+@@ -4884,7 +4945,7 @@
+                         read_files(locations_stream,paths);
+                         stream_to_new_locations(locations_stream);
+                         break;
+-#elif defined(__ANDROID__)
++#elif defined(__ANDROID__) || defined(SMS_IOS) || defined(SMS_MACOS)
+                         importFile();
+                         selecting=2;break;
+ #elif defined(__OHOS__)
+@@ -4901,16 +4962,26 @@
+                     }
+                 }
+             }
+-            else if(selecting==2){//已打开Android端文件选择
+-#ifdef __ANDROID__
+-                int state=callAndroid<int>("getImportState");
++            else if(selecting==2){//等待移动端系统文件选择器返回
++#if defined(__ANDROID__) || defined(SMS_IOS) || defined(SMS_MACOS)
++#if defined(SMS_IOS) || defined(SMS_MACOS)
++                const int state=SMS3DImportState();
++#else
++                const int state=callAndroid<int>("getImportState");
++#endif
+                 switch(state){
+                 case 1:break;//正在选择中
+                 case 2:{//选择完成
++                    stringstream locations_stream;
++#if defined(SMS_IOS) || defined(SMS_MACOS)
++                    locations_stream<<SMS3DImportedText();
++                    stage.settings.message.set("已读取所选文件","提示",{Config::confirm,Config::consistent});
++#else
+                     string path;paths.clear();
+                     while(!(path=callAndroid<string>("getLastImportedPath")).empty())paths.push_back(path);
+-                    stringstream locations_stream;read_files(locations_stream,paths);
++                    read_files(locations_stream,paths);
+                     stage.settings.message.set("已成功读取"+i_s(paths.size())+"个文件","提示",{Config::confirm,Config::consistent});
++#endif
+                     stage.settings.message.set_consistent_time(0.2);
+                     stream_to_new_locations(locations_stream);
+                     break;
+@@ -4995,6 +5066,15 @@
+                 copyTextToClipboard(feedback_url,UTF_8);
+                 stage.settings.message.set("已复制反馈链接到剪切板，请在浏览器中打开","提示",{Config::confirm});
+             }
++#elif defined(SMS_IOS) || defined(SMS_MACOS)
++            if(open_external_url(feedback_url)){
++                stage.settings.message.set("已打开浏览器","提示",{Config::consistent});
++                stage.settings.message.set_consistent_time(1);
++            }
++            else{
++                copyTextToClipboard(feedback_url,UTF_8);
++                stage.settings.message.set("已复制反馈链接到剪切板，请在浏览器中打开","提示",{Config::confirm});
++            }
+ #elif defined(__OHOS__)
+             copyTextToClipboard(feedback_url,UTF_8);
+             stage.settings.message.set("已复制反馈链接到剪切板，请在浏览器中打开","提示",{Config::confirm});
+@@ -5208,7 +5288,7 @@
+         Geom g;
+         g.R=pad*2;                                  // 大圆半径
+         g.track_y=-window_height/2+pad*3;           // 滑轴中心 y（屏幕下边缘 + pad*3）
+-#if defined(__ANDROID__)||defined(__OHOS__)||defined(__EMSCRIPTEN__)||defined(mobile_debug)
++#if defined(__ANDROID__)||defined(__OHOS__)||defined(SMS_IOS)||defined(__EMSCRIPTEN__)||defined(mobile_debug)
+         // 左端：虚拟摇杆外框右侧再留 pad*2（摇杆外框右端 = -w/2 + pad*23）
+         g.O1x=-window_width/2+pad*27;
+ #else
+@@ -5263,7 +5343,7 @@
+     }
+ 
+     Slip_UI(){
+-#if !defined(_WIN32)||defined(mobile_debug)
++#if defined(__ANDROID__)||defined(__OHOS__)||defined(__EMSCRIPTEN__)||defined(SMS_IOS)||defined(mobile_debug)
+         struct Joystick{
+             int X,Y,x,y,R,r;
+         };
+@@ -5925,7 +6005,7 @@
+                     geo_pending_teleport.reset();
+                 }
+             }
+-            gps_poll();//节流获取一次定位（非 Android 平台为空实现）
++            gps_poll();//节流获取一次定位（不支持定位的平台为空实现）
+             if(interact)control();//处理输入控制玩家移动
+             if(player.y<-100){
+                 command_compliter("/kill");
+--- a/Shared/concurrency.h
++++ b/Shared/concurrency.h
+@@ -4,7 +4,7 @@
+ // ----------------------------------------------------------------------------
+ // 线程模型按平台自动判定：
+ //     __EMSCRIPTEN__（微信小游戏 / 浏览器 wasm） -> 单线程分治
+-//     Windows / Android / OHOS                  -> 多线程
++//     Windows / Android / OHOS / iOS             -> 多线程
+ // 特殊移植平台仍可用 SMS_NO_THREADS 强制切换为单线程版本：
+ //   1. mutex / shared_mutex / condition_variable 整体替换为空实现，
+ //      原有 lock_guard / unique_lock / shared_lock / lock() 的写法保持不变；
+--- a/Shared/third_party/lzma/lzma_codec.h
++++ b/Shared/third_party/lzma/lzma_codec.h
+@@ -1,6 +1,6 @@
+ #pragma once
+ // LZMA SDK 26.06 纯 C 解码器的轻量封装（.lzma / LZMA_ALONE 格式）
+-// 只依赖 LzmaDec.c，可在 Windows / Android / Emscripten 上直接编译。
++// 只依赖 LzmaDec.c，可在 Windows / Android / Emscripten / iOS 上直接编译。
+ // 压缩端可用 Python: lzma.compress(data, format=lzma.FORMAT_ALONE)
+ #include <cstdint>
+ #include <cstdlib>
