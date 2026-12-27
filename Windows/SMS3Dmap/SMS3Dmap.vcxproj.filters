@@ -72,6 +72,9 @@
     <ClInclude Include="concurrency.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="CampusLight.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="MC地图转换程序.cpp">
@@ -93,6 +96,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="..\include\solar_track.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="third_party\lzma\LzmaDec.c">
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>

@@ -3185,6 +3185,10 @@ void draw(Primitive type,ivec2 pos,size_t id,
 inline bool g_draw_ready=false;
 
 void Init(){
+#if !defined(SMS_WEB)
+    // 首次运行提示只针对非网页端；移动端的资源同步分支会在 Init 内把 first_run 置 1，故先记录。
+    const bool first_start_enhanced_notice=(first_run==0);
+#endif
     init_nav_block_rules();//导航：不可行走方块与方块权重
     F3r.init();
     tr.init();
@@ -3296,6 +3300,15 @@ void Init(){
     stage.world.message.close();
 
     g_draw_ready=true;//初始化完成，允许绘制
+#if !defined(SMS_WEB)
+    // 非网页端首次启动：增强画质默认开启，初始化完成后提示一次；保存 first_run 防止重复。
+    if(first_start_enhanced_notice){
+        if(stage.settings.enhanced)
+            stage.world.message.set("增强画质已开启。如觉卡顿可在设置页关闭。","提示",{Config::confirm});
+        first_run=1;
+        user_data.save();
+    }
+#endif
 }
 
 
@@ -4246,6 +4259,12 @@ public:
             return contains(pos,center-dim/2,center+dim/2);
         },[&](Position&){
             vec3 pos=player.position; pos.y=floor(pos.y);
+            // 站在楼梯、半砖等不完整方块上时，floor(y) 会落在该方块内部：先离开当前接触的碰撞体，
+            // 这一步只回到当前楼层的地面，不应把它当作上一层楼。
+            if(contact(pos)){
+                while(pos.y<128-Ydelta&&contact(pos))pos.y++;
+            }
+            // 再从当前地面之上寻找下一层碰撞的楼板/台阶，并向上越过该层。
             while(pos.y<128-Ydelta&&!contact(pos))pos.y++;
             if(pos.y>=128-Ydelta){
                 stage.world.message.set("没有更上的楼层","错误",{Config::confirm,Config::consistent});
@@ -5794,10 +5813,13 @@ inline void Message_Box::draw(){
         }
     }
     static ivec2 last_window={window_width,window_height};
-    if(last_window!=ivec2{window_width,window_height}){
+	static int last_pad=-1,last_th=-1;
+    if(last_window!=ivec2{window_width,window_height} || last_pad!=pad || last_th!=th){
         init=0;//窗口大小改变时重置消息框以适应新宽度
         set(message,title,config,message_CE,title_CE);
         last_window={window_width,window_height};
+        last_pad=pad;
+        last_th=th;
     }
     ::draw(Primitive::rounded_rectangle_2D,{0,0},{width,height},pad*2,{1,1,1,0.8},{0,0,0,1},2);
     bool error=config.contains(Config::error);
