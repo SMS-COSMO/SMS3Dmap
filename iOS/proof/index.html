@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>深中校园 · 远景与近景</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--paper:#f6f7f3;--ink:#182a25;--muted:#62726c;--accent:#046d4a;--line:#d4ded7;--panel:#fff;--focus:#eeb84e}
+body.dark{color-scheme:dark;--paper:#101821;--ink:#edf3f5;--muted:#acbbc6;--line:#33424f;--panel:#263340;--accent:#7bdfba}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:"Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+main{width:min(94vw,1520px,max(780px,calc((100svh - 342px)*1.77778)));margin:0 auto;padding:20px 0 14px}
+header,.heading,.options,.tools,.tools div,footer{display:flex;align-items:center}
+header,.tools,footer{justify-content:space-between;gap:10px}
+header{margin-bottom:15px}
+.heading{gap:12px}
+.heading img{width:44px;height:44px;object-fit:contain;background:#fff;border-radius:50%;padding:1px}
+h1{font-size:21px;line-height:1.25;letter-spacing:.04em;margin:0 0 4px;font-weight:720}
+.sub{color:var(--muted);font-size:12px;letter-spacing:.09em}
+button{cursor:pointer;color:inherit;background:transparent;border:0;font:inherit;display:inline-flex;justify-content:center;align-items:center;gap:6px;white-space:nowrap}
+button:focus-visible,.stage:focus-within{outline:3px solid var(--focus);outline-offset:3px}
+button:hover{color:var(--accent)}
+.options{background:var(--panel);border:1px solid var(--line);padding:3px;border-radius:22px;gap:2px}
+.options button{padding:7px 15px;font-size:14px;line-height:18px;border-radius:20px}
+.options [aria-pressed=true]{background:var(--ink);color:var(--paper)}
+svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.stage{--pct:34%;position:relative;aspect-ratio:16/9;overflow:hidden;isolation:isolate;border-radius:13px;background:#22323c;user-select:none}
+.stage img{position:absolute;inset:0;display:block;width:100%;height:100%;pointer-events:none}
+#before{clip-path:inset(0 calc(100% - var(--pct)) 0 0)}
+input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:ew-resize;touch-action:pan-y;z-index:5}
+.rule{position:absolute;inset:0 auto 0 var(--pct);width:2px;transform:translateX(-50%);background:white;box-shadow:0 0 7px #14232155;pointer-events:none}
+.knob{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:42px;height:42px;display:grid;place-items:center;color:#162d25;background:#fff;border-radius:50%;box-shadow:0 4px 15px #1114}
+.knob svg{width:25px;height:25px}
+.label{position:absolute;top:16px;border-radius:7px;padding:6px 12px;color:#fff;background:#071713b8;backdrop-filter:blur(12px);font-size:13px;letter-spacing:.04em}
+#left{left:16px} #right{right:16px}
+.tools{margin:13px 0 12px;font-size:13px}
+.tools div{gap:9px}
+.tools strong{font-size:16px}
+.num{font-variant-numeric:tabular-nums;letter-spacing:.08em;color:var(--accent);font-weight:600}
+.hint{color:var(--muted)}
+.tools button{border:1px solid var(--line);border-radius:18px;padding:5px 11px;background:var(--panel);min-height:32px}
+.tools .arrow{width:32px;padding:5px}
+nav{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:8px;padding:4px}
+nav button{padding:0;position:relative;display:block;border-radius:7px;overflow:hidden;aspect-ratio:1.85;outline-offset:2px}
+nav button[aria-pressed=true]{outline:2px solid var(--accent)}
+nav img{height:100%;width:100%;display:block;object-fit:cover}
+nav span{position:absolute;inset:auto 0 0;padding:12px 3px 4px;color:white;font-size:12px;background:linear-gradient(transparent,#0c151cca);text-shadow:0 1px 2px #0009}
+#smooth{padding:5px 12px;font-size:12px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:30px}
+#smooth[aria-pressed=true]{background:var(--accent);color:var(--paper)}
+footer{color:var(--muted);font-size:12px;margin-top:10px}
+footer a{color:var(--accent);text-underline-offset:3px}
+@media (max-width:930px){
+ main{width:94vw} .hint{display:none}
+ nav{display:flex;padding:5px 4px 9px;overflow-x:auto;scrollbar-width:thin}
+ nav button{min-width:97px}
+}
+@media (max-width:600px){
+ h1{font-size:17px}.sub{letter-spacing:0;font-size:11px}.heading{gap:7px}.heading img{width:34px;height:34px}
+ .options button{padding:5px 10px;font-size:12px}.options svg{display:none}
+ .stage{border-radius:8px}.knob{width:32px;height:32px}.label{padding:4px 7px;font-size:11px;top:8px}
+ #left{left:8px}#right{right:8px}
+ .tools strong{font-size:14px}.tools div{gap:5px}.tools button{padding:4px 9px}
+ .tools .arrow{display:none}
+ nav{grid-template-columns:repeat(4,minmax(0,1fr));display:grid;gap:9px}
+ nav button{min-width:0;aspect-ratio:1.24} nav span{font-size:11px}
+ footer{flex-wrap:wrap;font-size:11px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="heading"><img src="../Resources/textures/campus/emblem.png" alt=""><div><h1>深中校园 · 远景与近景</h1><div class="sub">泥岗校区　/　B9 与 B10 同机位对比</div></div></div>
+ <div class="options" aria-label="光照时段">
+  <button id="day" aria-pressed="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>白天</button>
+  <button id="night" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>夜晚</button>
+ </div>
+</header>
+<section class="stage" aria-label="同一机位的室内外对比">
+ <img id="after" alt="B10 本次重建"><img id="before" alt="B9 上一版">
+ <span id="left" class="label">B9　上一版</span><span id="right" class="label">B10　本次重建</span>
+ <div class="rule"><div class="knob"><svg viewBox="0 0 24 24"><path d="m8 8-4 4 4 4m8-8 4 4-4 4"/></svg></div></div>
+ <input id="split" type="range" min="0" max="100" step="0.1" value="34" aria-label="左右拖动比较上一版与本次重建">
+</section>
+<section class="tools">
+ <div><span class="num" id="number"></span><strong aria-live="polite" id="title"></strong></div>
+ <span class="hint">左右拖动分隔线，查看同一机位的变化</span>
+ <div><button class="arrow" id="prev" aria-label="上个机位"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+ <button id="compare">对半看</button><button id="solo">只看 B10</button>
+ <button class="arrow" id="next" aria-label="下个机位"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></div>
+</section>
+<nav id="strip" aria-label="选择机位"></nav>
+<footer><button id="smooth" aria-pressed="false">B10 平滑边缘　关</button><span>Windows 渲染 · 1600 × 900　使用安装包内的材质和绘图程序</span><a href="Campus-B10.mp4" target="_blank" rel="noopener">看 27 秒漫游 ↗</a><a id="original" target="_blank" rel="noopener">打开 B10 原图 ↗</a></footer>
+</main>
+<script>
+const entries=[["dorm3","北侧宿舍"],["far","西北连廊"],["ridge","教学楼屋顶"],["skyline","校园全景"],["hall","中央庭院"],["woods","林荫路"],["green","树冠近景"],["grass","草地低视角"],["chair","圆角桌椅"],["school","教室讲台"],["suite","宿舍内景"],["bed","床铺细节"],["reading","图书馆"],["food","食堂"],["swim","游泳池"],["east2","东侧连拱"]];
+const el=id=>document.getElementById(id), split=el('split'), stage=document.querySelector('.stage');
+let current=0, smooth=false, night=false, last=34;
+function divide(v){
+ split.value=v;
+ stage.style.setProperty('--pct',v+'%');
+ document.querySelector('.rule').hidden=v<.2||v>99.8;
+ el('left').hidden=v<20;el('right').hidden=v>80;
+ el('solo').textContent=v==0?'恢复对比':'只看 B10';
+ split.setAttribute('aria-valuetext','B9 占 '+Math.round(v)+'%，B10 占 '+Math.round(100-v)+'%');
+ if(v>0&&v<100)last=v;
+}
+split.addEventListener('input',()=>divide(+split.value));
+const nav=entries.map(([key,title],i)=>{
+ const node=document.createElement('button');
+ node.innerHTML='<img alt=""><span>'+title+'</span>';
+ node.onclick=()=>select(i);
+ el('strip').appendChild(node);
+ return node;
+});
+function select(i){
+ current=(i+entries.length)%entries.length;
+ const path=night?'night/':'',key=entries[current][0];
+ el('before').src=path+key+'-b9.png';el('after').src=path+key+(smooth?'-b10-smooth.png':'-b10.png');
+ el('original').href=el('after').src;
+ el('number').textContent=String(current+1).padStart(2,'0')+' / '+entries.length;
+ el('title').textContent=entries[current][1];
+ nav.forEach((b,j)=>{
+  b.setAttribute('aria-pressed',String(j==current));
+  const thumb=path+entries[j][0]+(smooth?'-b10-smooth.png':'-b10.png');
+  if(b.firstChild.getAttribute('src')!==thumb)b.firstChild.src=thumb;
+ });
+ if(el('strip').scrollWidth>el('strip').clientWidth+1)nav[current].scrollIntoView({block:'nearest',inline:'nearest'});
+}
+function switchTime(dark){
+ night=dark;document.body.classList.toggle('dark',night);
+ el('day').setAttribute('aria-pressed',String(!night));
+ el('night').setAttribute('aria-pressed',String(night));
+ select(current);
+}
+el('smooth').onclick=()=>{
+ smooth=!smooth;
+ el('smooth').setAttribute('aria-pressed',String(smooth));
+ el('smooth').textContent='B10 平滑边缘　'+(smooth?'开':'关');
+ select(current);
+};
+document.addEventListener('keydown',e=>{
+ if(e.target===split||e.metaKey||e.ctrlKey||e.altKey)return;
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+  e.preventDefault();
+  select(current+(e.key==='ArrowLeft'?-1:1));
+ }
+});
+el('day').onclick=()=>switchTime(false);el('night').onclick=()=>switchTime(true);
+el('prev').onclick=()=>select(current-1);el('next').onclick=()=>select(current+1);
+el('compare').onclick=()=>divide(50);el('solo').onclick=()=>divide(+split.value==0?last:0);
+const q=new URLSearchParams(location.search);
+divide(q.has('solo')?0:34);
+select(Math.max(0,entries.findIndex(e=>e[0]===q.get('view'))));
+if(q.has('night'))switchTime(true);
+if(q.has('smooth'))el('smooth').click();
+</script>
+</body>
+</html>
