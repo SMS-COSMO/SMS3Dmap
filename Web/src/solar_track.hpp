@@ -1,7 +1,7 @@
 #pragma once
 
-// ÓÃ»§Ö»°üº¬´ËÍ·ÎÄ¼ş¡£¾ø²» include "SolTrack.h"¡£
-// ËùÓĞÀàĞÍºÍº¯ÊıÎ»ÓÚ namespace solTrack ÏÂ¡£
+// ç”¨æˆ·åªåŒ…å«æ­¤å¤´æ–‡ä»¶ã€‚ç»ä¸ include "SolTrack.h"ã€‚
+// æ‰€æœ‰ç±»å‹å’Œå‡½æ•°ä½äº namespace solTrack ä¸‹ã€‚
 
 namespace solTrack {
 
@@ -15,10 +15,10 @@ namespace solTrack {
     };
 
     struct Location {
-        double longitude=0.0;   // ¶«¾­ÎªÕı£¨µ¥Î»ÓÉ useDegrees ¾ö¶¨£©
-        double latitude=0.0;   // ±±Î³ÎªÕı
-        double pressure=101.0; // hPa£¬ÓÃÓÚ´óÆøÕÛÉäĞŞÕı
-        double temperature=283.0; // K£¬ÓÃÓÚ´óÆøÕÛÉäĞŞÕı
+        double longitude=0.0;   // ä¸œç»ä¸ºæ­£ï¼ˆå•ä½ç”± useDegrees å†³å®šï¼‰
+        double latitude=0.0;   // åŒ—çº¬ä¸ºæ­£
+        double pressure=101.0; // hPaï¼Œç”¨äºå¤§æ°”æŠ˜å°„ä¿®æ­£
+        double temperature=283.0; // Kï¼Œç”¨äºå¤§æ°”æŠ˜å°„ä¿®æ­£
     };
 
     struct Position {
@@ -31,11 +31,11 @@ namespace solTrack {
         double hourAngleRefract=0.0,declinationRefract=0.0;
     };
 
-    // Ì«ÑôÎ»ÖÃ¡£²ÎÊıÓïÒåÓëÔ­ SolTrack Ò»ÖÂ£º
-    //   useDegrees            1 = ¶È£¬0 = »¡¶È
-    //   useNorthEqualsZero    1 = ·½Î»½Ç±±=0£¬0 = ÄÏ=0
-    //   computeRefrEquatorial 1 = Í¬Ê±¼ÆËãÕÛÉäĞŞÕıºóµÄÊ±½Ç/³àÎ³
-    //   computeDistance       1 = ¼ÆËãÈÕµØ¾àÀë£¨AU£©
+    // å¤ªé˜³ä½ç½®ã€‚å‚æ•°è¯­ä¹‰ä¸åŸ SolTrack ä¸€è‡´ï¼š
+    //   useDegrees            1 = åº¦ï¼Œ0 = å¼§åº¦
+    //   useNorthEqualsZero    1 = æ–¹ä½è§’åŒ—=0ï¼Œ0 = å—=0
+    //   computeRefrEquatorial 1 = åŒæ—¶è®¡ç®—æŠ˜å°„ä¿®æ­£åçš„æ—¶è§’/èµ¤çº¬
+    //   computeDistance       1 = è®¡ç®—æ—¥åœ°è·ç¦»ï¼ˆAUï¼‰
     void ComputePosition(Time time,Location location,Position* position,
         int useDegrees=1,
         int useNorthEqualsZero=0,

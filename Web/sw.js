@@ -48,6 +48,10 @@ self.addEventListener('fetch', event => {
     return;
   }
 
+  // 增强画质扩展包按需下载，由页面写入 IndexedDB 持久化；不要让 SW 再缓存一份。
+  // 这样默认启动不会下载它，取消中的流也不会在 Cache Storage 留下半成品。
+  if (url.pathname.endsWith('/dist/web-enhanced.lzma')) return;
+
   // dist 下的 wasm/js/data 走 cache-first，首次加载后不再重复下载。
   if (!url.pathname.includes('/dist/')) return;
   event.respondWith(

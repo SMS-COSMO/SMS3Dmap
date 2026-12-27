@@ -12,6 +12,7 @@
 #include<cmath>
 #include<filesystem>
 #include<fstream>
+#include<memory>
 #include<sstream>
 #include"concurrency.h"//平台并发能力抽象：单线程平台定义 SMS_NO_THREADS 即可切换
 #include<optional>
@@ -34,7 +35,6 @@
 #include<iconv.h>
 #endif
 #include<iostream>
-#include<semaphore>
 #include<atomic>
 #if defined(__EMSCRIPTEN__)
 #if defined(SMS_WEB) && defined(SMS_WECHAT_GAME)
@@ -71,6 +71,25 @@ counting_semaphore<3> region_init(0);
 struct android_app* g_app=nullptr;
 JavaVM* g_javaVM=nullptr;
 jobject g_activity=nullptr;
+#define default_font UTF_8
+#define WHEEL_DELTA 120
+
+#elif defined(SMS_IOS)
+#include <unistd.h>
+#include <cstdarg>
+#include <cstdio>
+#include "SMS3DBridge.h"
+inline void ios_log(FILE* stream,const char* fmt,...) {
+    va_list args;
+    va_start(args,fmt);
+    vfprintf(stream,fmt,args);
+    va_end(args);
+    fputc('\n',stream);
+}
+#define LOGI(...) ios_log(stdout,__VA_ARGS__)
+#define LOGE(...) ios_log(stderr,__VA_ARGS__)
+bool region_inited=false;
+sms::semaphore<3> region_init(0);
 #define default_font UTF_8
 #define WHEEL_DELTA 120
 
@@ -113,7 +132,7 @@ counting_semaphore<3> region_init(0);
 ///        cutout_block / translucent_block 后才放行区块计算（merge_faces）。
 /// @note 不能复用 region_init：它在 Windows 上初始值为 3（永不阻塞），无法保证
 ///       纹理先于区块计算就绪，故必须单独设一道门闩。
-std::counting_semaphore<1> textures_ready{0};
+sms::semaphore<1> textures_ready{0};
 /// @brief 防止 LoadTextureArray() 被重复调用时重复 release 导致计数溢出。
 std::atomic<bool> textures_classified{false};
 
@@ -375,8 +394,9 @@ struct Block{//<方块ID，方块特殊值>
 using Chunk=array<array<array<Block,16>,128>,16>;
 
 inline int first_run;//程序于下载后初始化程度。0->首次运行，1->区块文件已从assets中加载
-inline string g_path;//内部文件储存路径，Windows中为空，表示相对路径
-inline string g_epath;//应用专属外部存储路径
+inline string g_path;//可写数据目录，Windows中为空，表示相对路径
+inline string g_epath;//用户配置、点位与日志目录
+inline string g_bundle_path;//iOS 只读资源包目录，其他平台为空
 inline const int max_chunks_size=512;//内存中最大区块数
 inline const int max_chunk_size=256;
 inline const string chunk_extension=".cck";//区块文件扩展名
@@ -396,7 +416,7 @@ inline float speed=6.0;
 inline float sight_height=1.62;//视点高度
 inline float player_height=1.8;//玩家高度
 inline vec3 world_spawn={289,-53,268};//世界出生点
-inline const string GameVersion="0.4.0.0";
+inline const string GameVersion="0.5.0.0";
 inline array<u8ivec4,size_t(BlockType::COUNT)>block_top_average_color;//方块顶面平均颜色（用于小地图）
 /// <summary>
 /// 已成功从 assets 同步到本地存储的数据版本。
@@ -411,7 +431,7 @@ inline size_t auto_walk_index=0;//自动行走当前目标节点下标（只增�
 fs::path Path(string p){ return fs::path(g_path)/fs::path(p); }
 fs::path ePath(string p){ return fs::path(g_epath)/fs::path(p); }
 
-// ==================== Android 定位（LocationManager，不依赖 Google Play） ====================
+// ==================== 移动端定位（Android LocationManager / iOS CoreLocation） ====================
 struct Gps_Fix{
     bool ready=false;
     double lat=0.0,lng=0.0;
@@ -441,6 +461,20 @@ inline void gps_poll(){
         f.lat=callAndroid<double>("getLatitude");
         f.lng=callAndroid<double>("getLongitude");
         f.accuracy=double(callAndroid<float>("getAccuracy"));
+    }
+    gps_fix=f;
+#elif defined(SMS_IOS)
+    static bool started=false;
+    if(!started){
+        started=true;
+        SMS3DStartLocationUpdates();
+    }
+    Gps_Fix f;
+    f.ready=SMS3DLocationReady();
+    if(f.ready){
+        f.lat=SMS3DLocationLatitude();
+        f.lng=SMS3DLocationLongitude();
+        f.accuracy=SMS3DLocationAccuracy();
     }
     gps_fix=f;
 #elif defined(__EMSCRIPTEN__)
@@ -578,8 +612,8 @@ void renderFrame(bool interact){}
 
 inline void Log(const string& message){
     ofstream fout(ePath("log.txt"),ios::app);
-#if defined(__OHOS__)
-    // OHOS 的 libc++ 未提供 std::format，改用 C 时间格式化，避免为一行日志引入依赖。
+#if defined(__OHOS__) || defined(SMS_IOS)
+    // 移动平台 libc++ 的 std::format 支持不一致，统一使用 C 时间格式化。
     const chrono::system_clock::time_point now=chrono::system_clock::now();
     const time_t seconds=chrono::system_clock::to_time_t(now);
     tm local_time{};
@@ -752,7 +786,7 @@ inline string convert_encoding(const string& input,const char* from_enc,const ch
 #ifndef ICONV_CONST
 #   ifdef _WIN32
 #       define ICONV_CONST const
-#   elif defined(__ANDROID__) || defined(__OHOS__)
+#   elif defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS)
 #       define ICONV_CONST
 #   endif
 #endif
@@ -986,10 +1020,9 @@ struct player_data {
     float vy=0;
     bool w_pressing=0,a_pressing=0,s_pressing=0,d_pressing=0,space_pressing=0,shift_pressing=0;
     // 访客模式“双击跳跃时飞行”运行时状态（不写入存档）
-    bool visitor_flight=false; // 当前处于双击跳跃切换的飞行状态；触地、关闭设置或切换模式时取消
-    bool visitor_jump_valid=false; // 上一次跳跃按下是否可作为 0.25 秒双击窗口的起点
+    bool visitor_flight=false; // 当前处于双击跳跃后的飞行状态；触地、关闭设置或切换模式时取消
+    bool visitor_jump_used=false; // 本次离地后是否已跳过一次（用于识别双击跳跃）
     bool visitor_on_ground=false; // 上一帧控制更新后是否接触地面
-    chrono::steady_clock::time_point visitor_last_jump_press; // 上一次跳跃按下的时刻
     float advance,lateral;//前进分量与横移分量
     /// <summary>
     /// 鼠标滚轮待消费量，单位：Win32 原始 delta（一格 = WHEEL_DELTA = 120，向前为正）。
@@ -1206,6 +1239,11 @@ struct Stage{
         Input chat_text;
         Message_Box message;
         atomic<size_t>navigation_bar_right{0};//导航栏在右侧占据的宽度
+        // /time 世界时间（Minecraft 语义）：daylight_time 为 daylight cycle time（可跨日总刻），game_time 为游戏刻总数。
+        long long daylight_time=0;
+        long long game_time=0;
+        bool time_override=false; // /time 接管天空明暗
+        bool time_dirty=false;    // 命令修改后下一帧强制刷新 sky_color（不落盘）
     }world;
     struct Search{
         int roll_y=0,roll_vy=0;
@@ -1216,7 +1254,9 @@ struct Stage{
         bool Chinese_numerical_mapping=true;//中文数字映射
         bool allow_diagonal_movement=true;//允许导航寻路走对角线
         bool sneak_to_floor=false;//潜行时回到地面
-        bool double_jump_flight=false;//双击跳跃时飞行（访客模式 0.25 秒内双击跳跃切换飞行，触地取消）
+        bool double_jump_flight=false;//双击跳跃时飞行（访客模式双击跳跃后关闭重力，触地取消）
+        bool enhanced=true; // 实验版校园材质、环境光和植被
+        bool smooth_edges=false;
         bool sky_follow_time=true;//天空颜色是否跟随当前时间：关闭后天空固定为晴天极浅天蓝色
         /// 小地图：开启后在屏幕左上角绘制世界顶面颜色小地图
         bool minimap=true;
@@ -1290,7 +1330,7 @@ public:
     bool& allow_diagonal_movement=stage.settings.allow_diagonal_movement;
     /// 潜行时回到地面：潜行状态下是否把视点吸附回地面高度
     bool& sneak_to_floor=stage.settings.sneak_to_floor;
-    /// 双击跳跃时飞行：访客模式 0.25 秒内双击跳跃切换飞行，触地取消
+    /// 双击跳跃时飞行：访客模式双击跳跃后关闭重力，直到触地
     bool& double_jump_flight=stage.settings.double_jump_flight;
     /// 天空颜色跟随时间：开启后天空明暗随太阳高度角变化，关闭则始终使用晴天极浅天蓝色
     bool& sky_follow_time=stage.settings.sky_follow_time;
@@ -1309,7 +1349,7 @@ public:
     int& view_distance=::view_distance;
 
     void save() const {
-#if defined(__ANDROID__) || defined(__OHOS__)
+#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS)
         if(g_epath.empty()) return;
 #endif
         json j;
@@ -1322,6 +1362,11 @@ public:
         j["camera"]=json::array({player.camera.x,player.camera.y,player.camera.z});
         j["first_run"]=first_run;
         j["data_version"]=data_version;
+        j["world_time"]=json::object({
+            {"daylight_time",stage.world.daylight_time},
+            {"game_time",stage.world.game_time},
+            {"override",stage.world.time_override}
+        });
 
         // 效果表：以稳定英文键名落盘（而非枚举下标），这样将来调整 Effect 枚举顺序
         // 也不会让旧存档的等级错位到别的效果上；等级为 0 的效果不必写入，加载时按默认 0 处理
@@ -1341,6 +1386,8 @@ public:
             {"allow_diagonal_movement",allow_diagonal_movement},
             {"sneak_to_floor",sneak_to_floor},
             {"double_jump_flight",double_jump_flight},
+            {"enhanced",stage.settings.enhanced},
+            {"smooth_edges",stage.settings.smooth_edges},
             {"sky_follow_time",sky_follow_time},
             {"navigation_mode",navigation_mode},
             {"huge_open_air_weight",huge_open_air_weight},
@@ -1374,6 +1421,14 @@ public:
         mode=to_gamemode(j.value("mode",int(mode)));
         player.free_camera=j.value("free_camera",player.free_camera);
         stage.world.auto_walk_speed=j.value("auto_walk_speed",1.0f);
+        if(j.contains("world_time")&&j["world_time"].is_object()){
+            const json& wt=j["world_time"];
+            if(wt.contains("daylight_time")&&(wt["daylight_time"].is_number_integer()||wt["daylight_time"].is_number_unsigned()))
+                stage.world.daylight_time=wt["daylight_time"].get<long long>();
+            if(wt.contains("game_time")&&(wt["game_time"].is_number_integer()||wt["game_time"].is_number_unsigned()))
+                stage.world.game_time=wt["game_time"].get<long long>();
+            if(wt.contains("override")&&wt["override"].is_boolean())stage.world.time_override=wt["override"].get<bool>();
+        }
         if(j.contains("camera")) read_vec3(j["camera"],player.camera.x,player.camera.y,player.camera.z);
         first_run=j.value("first_run",first_run);
         // 老存档无此键时保持空串 —— 空串必然不等于 GameVersion，正好触发一次全量同步
@@ -1402,6 +1457,8 @@ public:
             read_bool("allow_diagonal_movement",allow_diagonal_movement);
             read_bool("sneak_to_floor",sneak_to_floor);
             read_bool("double_jump_flight",double_jump_flight);
+            read_bool("enhanced",stage.settings.enhanced);
+            read_bool("smooth_edges",stage.settings.smooth_edges);
             read_bool("sky_follow_time",sky_follow_time);
             read_bool("minimap",minimap);
             read_bool("is_tester",is_tester);
@@ -1431,7 +1488,7 @@ inline User_Data user_data;
 inline void player_data::init() {
     user_data.load();   // 文件不存在或损坏时保持默认值
     visitor_flight=false;
-    visitor_jump_valid=false;
+    visitor_jump_used=false;
     visitor_on_ground=false;
     if(mode==gamemode::visitor) sight_height=1.62;
     else sight_height=0.14;
@@ -1439,39 +1496,24 @@ inline void player_data::init() {
 
 /// <summary>
 /// 处理一次跳跃键按下（仅在按下边沿调用）。
-/// 访客模式开启“双击跳跃时飞行”后：0.25 秒内连续两次按下跳跃切换飞行状态；
-/// 未飞行时仍执行普通跳跃，飞行中再次双击则结束飞行；按住跳跃用于飞行上升。
+/// 访客模式开启“双击跳跃时飞行”后：第一次跳跃仍为普通跳跃；
+/// 离地后再次按下跳跃进入飞行状态，取消重力，之后按住跳跃上升。
 /// </summary>
 inline void player_jump_press(){
     if(player.mode==gamemode::visitor && !player.free_camera){
-        if(stage.settings.double_jump_flight){
-            const auto now=chrono::steady_clock::now();
-            if(player.visitor_jump_valid &&
-               now-player.visitor_last_jump_press<=chrono::milliseconds(250)){
-                player.visitor_jump_valid=false;
-                if(player.visitor_flight){
-                    // 飞行中再次双击跳跃：结束飞行，恢复正常重力
-                    player.visitor_flight=false;
-                    player.vy=0;
-                }else{
-                    // 未飞行时双击跳跃：进入飞行，关闭重力
-                    player.visitor_flight=true;
-                    player.vy=0;
-                    if(!stage.settings.sneak_to_floor){
-                        player.shift_pressing=0;
-                        sight_height=1.62f;
-                    }
-                }
-                return;
+        if(player.visitor_flight) return; // 飞行中按住跳跃用于上升，不再叠加跳跃冲量
+        if(stage.settings.double_jump_flight && player.visitor_jump_used && !player.visitor_on_ground){
+            player.visitor_flight=true;
+            player.visitor_jump_used=true;
+            player.vy=0;
+            if(!stage.settings.sneak_to_floor){
+                player.shift_pressing=0;
+                sight_height=1.62f;
             }
-            player.visitor_last_jump_press=now;
-            player.visitor_jump_valid=true;
-            if(player.visitor_flight) return; // 飞行中按住跳跃用于上升，不叠加跳跃冲量
-        }else{
-            player.visitor_flight=false;
-            player.visitor_jump_valid=false;
+            return;
         }
         player.vy=8.4+player[Effect::jump_boost]*2;
+        if(stage.settings.double_jump_flight) player.visitor_jump_used=true;
     }
     else{
         player.vy=8.4+player[Effect::jump_boost]*2;
@@ -1600,7 +1642,7 @@ private:
     }
 public:
     bool is_origin;//当前点位是否为原始点位
-    counting_semaphore<1> ready{0};//是否已完成初始化，供文字渲染器使用
+    sms::semaphore<1> ready{0};//是否已完成初始化，供文字渲染器使用
     void save()const{
         ofstream fout(ePath("location.txt"));
         if(!fout)throw runtime_error("地图点位数据保存失败");
@@ -1745,19 +1787,24 @@ string i_s(int value) {//将int转换为string
 /// <param name="precision">保留至小数点后几位。默认为自动选择，即能还原该浮点数的最小位数</param>
 string f_s(float value,int precision=-1) {
     array<char,64> buffer;
+#if defined(SMS_IOS)
+    // iOS 13 没有浮点版 std::to_chars。距离显示沿用指定的小数位数。
+    int n=precision<0?std::snprintf(buffer.data(),buffer.size(),"%.9g",value)
+                     :std::snprintf(buffer.data(),buffer.size(),"%.*f",precision,value);
+    if(n>=0&&static_cast<size_t>(n)<buffer.size())return string(buffer.data(),n);
+#else
     auto [p,ec]=precision==-1?to_chars(buffer.data(),buffer.data()+buffer.size(),value,chars_format::general)
         :to_chars(buffer.data(),buffer.data()+buffer.size(),value,chars_format::fixed,precision);
     if(ec==errc{}) {
         // 成功：返回转换后的字符串
         return string(buffer.data(),p);
     }
-    else {
-        throw runtime_error("错误: f_s() 转换失败，缓冲区可能不足或值无效");
-    }
+#endif
+    throw runtime_error("错误: f_s() 转换失败，缓冲区可能不足或值无效");
 }
 optional<float>s_f(string value){
     float result;
-#if defined(__ANDROID__) || defined(__OHOS__)
+#if defined(__ANDROID__) || defined(__OHOS__) || defined(SMS_IOS)
     // 在移动端上，使用 C 标准库函数作为替代（libc++ 的浮点 from_chars 支持不一致）
     char* endPtr;
     result=std::strtof(value.data(),&endPtr);
@@ -1814,6 +1861,9 @@ bool copyTextToClipboard(const string& text,Encoding encoding=default_font) {
 #elif defined(__ANDROID__)
     string Text=convert_encoding(text,encoding,UTF_8);
     return callAndroid<void>("copyTextToClipboard",Text);
+#elif defined(SMS_IOS)
+    const string utf8=convert_encoding(text,encoding,UTF_8);
+    return SMS3DCopyTextToClipboard(utf8.c_str());
 #elif defined(__OHOS__)
     // 鸿蒙原生剪贴板：OH_Pasteboard + UDMF 纯文本
     return sms3d::ClipboardSetText(convert_encoding(text,encoding,UTF_8));
@@ -1961,6 +2011,8 @@ vector<fs::path> load_from_local() {//从本地打开文件
 #elif defined(__OHOS__)
     // 文件选择器属于下一阶段的系统能力对接（@ohos.file.picker），本阶段先返回空。
     return {};
+#elif defined(SMS_IOS)
+    return {};
 #elif defined(__EMSCRIPTEN__)
     return {};
 #endif
@@ -1991,6 +2043,8 @@ string getTextFromClipboard() {
     return convert_encoding(result,UTF_16,UTF_8);
 #elif defined(__ANDROID__)
     return callAndroid<string>("getTextFromClipboard");
+#elif defined(SMS_IOS)
+    return string(SMS3DGetTextFromClipboard());
 #elif defined(__OHOS__)
     // 鸿蒙原生剪贴板：OH_Pasteboard + UDMF 纯文本
     return sms3d::ClipboardGetText();
@@ -2005,6 +2059,13 @@ bool shareFile(fs::path path,const string& mimiType="text/plain") {
 }
 bool importFile(const string& mimeType="text/*") {
     return callAndroid<void>("importFile",mimeType);
+}
+#elif defined(SMS_IOS)
+inline bool shareFile(const fs::path& path) {
+    return SMS3DShareFile(path.string().c_str());
+}
+inline void importFile() {
+    SMS3DPickTextFiles();
 }
 #endif
 
@@ -2059,21 +2120,24 @@ private:
             sizeof(Chunk),
             max_compressed_size
         );
-        if(actual_size<0)throw runtime_error("错误：lz4压缩出错");
+        if(actual_size<=0)throw runtime_error("错误：lz4压缩出错");
         compressed.resize(actual_size);//裁剪到实际压缩大小
         return compressed;
     }
-    Chunk decompress_chunk(const vector<char>& compressed_data) {//解压字节流到区块结构
-        Chunk chunk;
-        //解压到原始区块大小的缓冲区
+    // 一个区块占 128 KiB。直接解压到缓存或堆上，避免在 iOS 工作线程的栈上叠加副本。
+    void decompress_chunk(const vector<char>& compressed_data,Chunk& dest) {
         int decompressed_size=LZ4_decompress_safe(
             compressed_data.data(),
-            reinterpret_cast<char*>(&chunk),
+            reinterpret_cast<char*>(&dest),
             compressed_data.size(),
             sizeof(Chunk)
         );
-        if(decompressed_size<0)throw runtime_error("错误：lz4解压出错");//return Chunk{};//+i_s(-decompressed_size-compressed_data.size())+"!"
-        return chunk;
+        if(decompressed_size!=sizeof(Chunk))throw runtime_error("错误：区块解压长度不正确");
+    }
+    void save_compressed_chunk(ivec2 name,const vector<char>& data) {
+        auto decoded=make_unique<Chunk>();
+        decompress_chunk(data,*decoded);
+        save_chunk(name,*decoded);
     }
     fs::path make_path(const string& name) {
         using namespace fs;
@@ -2137,9 +2201,7 @@ private:
             }
     }
     void cache_chunk(ivec2 name) { //其他成员函数在调用此函数时，必须先 lock_guard<sms::shared_mutex>write(protect_chunk);
-        static bool first_cathe=1;
-        if(chunk.contains(name)&&!first_cathe)return;
-        first_cathe=0;
+        if(chunk.contains(name))return;
         auto save_chunk_to_chunks=[&](ivec2 name,Chunk& chunk){
             lock_guard<sms::shared_mutex>write_to_chunks(protect_chunks);
             chunks[name]=move(compress_chunk(chunk));
@@ -2149,18 +2211,27 @@ private:
                 ivec2 save_name=chunks_order.front();
                 if(unsaved.contains(save_name)) {
                     lock_guard<sms::shared_mutex>write_to_disk(protect_disk);
-                    save_chunk(save_name,move(decompress_chunk(chunks[save_name])));//将最久未使用的区块保存到硬盘
+                    save_compressed_chunk(save_name,chunks.at(save_name));
                     unsaved.erase(save_name);
                 }
                 chunks.erase(save_name);
                 chunks_order.erase(save_name);
             }
         };
-        if(chunks.contains(name)) {
+        bool cached=false;
+        {
             shared_lock<sms::shared_mutex>read(protect_chunks);
-            chunk[name]=move(decompress_chunk(chunks[name]));//解压区块并访问数据
+            if(auto it=chunks.find(name);it!=chunks.end()){
+                try {
+                    decompress_chunk(it->second,chunk[name]);
+                    cached=true;
+                } catch(...) {
+                    chunk.erase(name);
+                    throw;
+                }
+            }
         }
-        else {//如果chunks没有该区块，则从硬盘读取区块文件
+        if(!cached) {//如果chunks没有该区块，则从硬盘读取区块文件
             {
                 lock_guard<sms::shared_mutex>write(protect_disk);
                 if(fs::exists(make_path(to_str(name)+"(保存完成)"))) {
@@ -2168,7 +2239,7 @@ private:
                     fs::rename(make_path(to_str(name)+"(保存完成)"),make_path(to_str(name)));
                 }
             }
-            chunk[name]={};//如果硬盘无该区块的文件，则chunk为空区块
+            auto& loaded=chunk.try_emplace(name).first->second; // 在缓存内直接构造空区块
             if(fs::exists(make_path(to_str(name)))) {
                 shared_lock<sms::shared_mutex>read(protect_disk);
                 ifstream fin(make_path(to_str(name)),ios::binary);
@@ -2197,7 +2268,7 @@ private:
                     for(int y=0; y<=127; y++)
                         for(int x=0; x<=15; x++)
                             for(int z=0; z<=15; z++) {
-                                Block& block=chunk[name][x][y][z];
+                                Block& block=loaded[x][y][z];
                                 if(end) {
                                     block=Block(BlockType::air,0);
                                     block_check(name,x,y,z,block,"end");
@@ -2293,8 +2364,9 @@ public:
         if(changed.empty())return false;//避免*changed.begin()内存越界
         ivec2 name=*changed.begin();
         changed.erase(name);//该操作视为修改了chunk体系
-        Chunk ram=chunk[name];write_to_chunk.unlock();
-        save_chunk(name,ram);
+        auto ram=make_unique<Chunk>(chunk.at(name));
+        write_to_chunk.unlock();
+        save_chunk(name,*ram);
         return true;
     }
     /// <summary>
@@ -2309,7 +2381,8 @@ public:
         }
         unique_lock<sms::shared_mutex>write_to_disk(protect_disk,defer_lock);
         unique_lock<sms::shared_mutex>write_to_chunks(protect_chunks,defer_lock);
-        lock(write_to_disk,write_to_chunks);//同时上锁，避免死锁
+        shared_lock<sms::shared_mutex>read_chunk(protect_chunk,defer_lock);
+        lock(write_to_disk,write_to_chunks,read_chunk);//同步保护 changed 与压缩缓存
         if(unsaved.empty())return false;//避免*unsaved.begin()内存越界
         ivec2  name=*unsaved.begin();
         unsaved.erase(name);
@@ -2317,8 +2390,10 @@ public:
             chunks.erase(name); chunks_order.erase(name);
         }
         else{
-            vector<char>ram=chunks[name]; write_to_chunks.unlock();
-            save_chunk(name,move(decompress_chunk(ram)));
+            vector<char>ram=chunks.at(name);
+            write_to_chunks.unlock();
+            read_chunk.unlock();
+            save_compressed_chunk(name,ram);
         }
         return true;
     }
@@ -2388,7 +2463,7 @@ public:
             if(changed.contains(name)){//chunk有更新，chunks部分作废
                 chunks.erase(name); chunks_order.erase(name);
             }
-            else save_chunk(name,move(decompress_chunk(chunks[name])));
+            else save_compressed_chunk(name,chunks.at(name));
             unsaved.erase(name);
         }
         while(!changed.empty()) {
@@ -2416,15 +2491,16 @@ public:
     const Block operator()(vec3 pos) {
         return this->operator()(int(floor(pos.x)),int(floor(pos.y)),int(floor(pos.z)));
     }
-    Chunk operator[](ivec2 name) { //只用于读取
-        shared_lock<sms::shared_mutex>read(protect_chunk);//保护判断chunk.contains(name)
-        if(!chunk.contains(name)) {
-            read.unlock();
-            lock_guard<sms::shared_mutex>write(protect_chunk);
-            cache_chunk(name);
-            return chunk[name];
+    // 在锁内复制到独立的堆内存。解锁后即使原区块被淘汰，渲染和导航仍能安全读取。
+    unique_ptr<const Chunk> snapshot_chunk(ivec2 name) {
+        {
+            shared_lock<sms::shared_mutex>read(protect_chunk);
+            if(auto it=chunk.find(name);it!=chunk.end())
+                return make_unique<Chunk>(it->second);
         }
-        return chunk[name];
+        lock_guard<sms::shared_mutex>write(protect_chunk);
+        cache_chunk(name);
+        return make_unique<Chunk>(chunk.at(name));
     }
     bool is_open_air(int x,int y,int z){//返回该方块及以上是否全为空（露天）
         ivec2 name={floor(x/16.0),floor(z/16.0)};
@@ -2542,11 +2618,12 @@ public:
     // =================================================
 
     void (*on_chunk_write)(ivec2)=nullptr;//方块写入时的可选通知回调（用于导航区块缓存失效）
-    // 只读提取区块内每列的非空气方块位掩码（直接复用整块读取接口 operator[]）
+    // 只读提取区块内每列的非空气方块位掩码
     void read_solid_columns(ivec2 name,uint64_t (&solid_lo)[256],uint64_t (&solid_hi)[256]){
         memset(solid_lo,0,sizeof(solid_lo));
         memset(solid_hi,0,sizeof(solid_hi));
-        Chunk ck=(*this)[name];//类内 chunks 是压缩缓存成员，需显式调用 operator[]
+        const auto snapshot=snapshot_chunk(name);
+        const Chunk& ck=*snapshot;
         for(int x=0;x<16;++x){
             for(int z=0;z<16;++z){
                 const int idx=(x<<4)|z;
@@ -3140,7 +3217,8 @@ private:
         for (int i = 0; i < 6; ++i) m_buckets[i].clear();
         for (int i = 0; i < 3; ++i) m_result[i].clear();
 
-        auto ck=move(chunks[chunk_coord]);// 取区块数据副本，后续遍历不再访问磁盘缓存
+        const auto snapshot=chunks.snapshot_chunk(chunk_coord);
+        const Chunk& ck=*snapshot;
 
         for(int y=0; y<128; ++y) {
             for(int z=0; z<16; ++z) {
@@ -3243,6 +3321,7 @@ private:
 
         lock_guard<sms::mutex> lock(changing);
         faces[chunk_coord].swap(m_result);
+        face_version[chunk_coord]=++mesh_epoch;//面数据已更新,渲染侧据此做增量重写
         calculated.insert(chunk_coord);
     }
     bool unchanged(bool set=false){
@@ -3436,6 +3515,8 @@ public:
 public:
     sms::mutex changing;
     unordered_set<ivec2 >calculated;//储存已计算过面的区块坐标
+    uint64_t mesh_epoch=0;//全局网格版本计数
+    unordered_map<ivec2,uint64_t> face_version;//各区块面数据版本号,供渲染侧增量更新做脏检测
     unordered_map<ivec2,array<vector<GPUFace>,3>>faces;//储存区块坐标与面列表的映射
     /// <summary>
     /// 重新计算整个区块的面合并，以在屏幕上显示新方块。
@@ -3801,11 +3882,28 @@ void auto_walk_step(){
     player.position+=d*(step/dist);
 }
 
+#ifdef SMS_IOS
+#include "IOSControls.h"
+#endif
 void control() {
+    bool up=player.space_pressing,down=player.shift_pressing;
+    int forward=player.w_pressing-player.s_pressing;
+    int strafe=player.d_pressing-player.a_pressing;
+#ifdef SMS_IOS
+    if(stage.input.on||stage.page!=Page::world)iosControls.reset();
+    const bool jump=iosControls.takeJump();
+    if(jump){
+        auto_walking=false;
+        if(!player.free_camera&&player.mode==gamemode::visitor)player_jump_press();
+    }
+    up=up||jump||(iosControls.held&IOSControls::Space);
+    down=down||(iosControls.held&(IOSControls::LShift|IOSControls::RShift));
+    forward+=iosControls.advance();
+    strafe+=iosControls.strafe();
+#endif
     // 自动行走：优先接管移动；用户一旦手动操作立即切回手动模式
     if(stage.world.navigating&&auto_walking){
-        const bool manual_input=player.w_pressing||player.a_pressing||player.s_pressing||player.d_pressing
-            ||player.space_pressing||player.shift_pressing
+        const bool manual_input=forward||strafe||up||down
             ||fabs(player.advance)>0.001f||fabs(player.lateral)>0.001f;
         if(manual_input)auto_walking=false;
         else{ auto_walk_step(); return; }
@@ -3820,9 +3918,9 @@ void control() {
         direct[2]/=len;
     }
     const bool can_fly=player.mode!=gamemode::visitor||player.free_camera;
-    if(player.space_pressing)
+    if(up)
         if(can_fly)player.camera_position+=vec3(0,1,0)*SPEED;//向上移动
-    if(player.shift_pressing) {
+    if(down) {
         if(can_fly)player.camera_position+=vec3(0,-1,0)*SPEED;//向下移动
         else if(stage.settings.sneak_to_floor){ //向下回到地面（1/16 精度：落到脚下最高的碰撞箱顶面）
             player.vy=0;
@@ -3847,22 +3945,20 @@ void control() {
 #if defined(_WIN32)&&!defined(mobile_debug)
     player.advance=player.lateral=0;
 #endif
-    player.advance+=player.w_pressing-player.s_pressing;
-    player.lateral+=player.d_pressing-player.a_pressing;
-
-    delta+=vec3(-direct[2],0,direct[0])*player.lateral*SPEED;//向右移动
-    delta+=vec3(direct[0],0,direct[2])*player.advance*SPEED;//向前移动
+    // Only combine input sources for this frame. Do not add held keys back to the joystick.
+    delta+=vec3(-direct[2],0,direct[0])*clamp<float>(player.lateral+strafe,-1,1)*SPEED;
+    delta+=vec3(direct[0],0,direct[2])*clamp<float>(player.advance+forward,-1,1)*SPEED;
 
     if(player.free_camera){
         player.camera_position+=delta;//自由相机：直接位移，无子步碰撞与重力
     }
     else if(player.mode==gamemode::visitor){//子步移动，每步0.99个方块，防止穿墙
         if(player.visitor_flight){
-            // 双击跳跃切换的飞行：重力不生效，按住跳跃上升，按住下降键下降（潜行时回到地面开启时保留潜行逻辑）
+            // 双击跳跃后的飞行：重力不生效，按住跳跃上升，按住下降键下降（潜行时回到地面开启时保留潜行逻辑）
             player.vy=0;
             delta.y=0;
-            if(player.space_pressing)delta.y+=SPEED;
-            if(player.shift_pressing&&!stage.settings.sneak_to_floor)delta.y-=SPEED;
+            if(up)delta.y+=SPEED;
+            if(down&&!stage.settings.sneak_to_floor)delta.y-=SPEED;
         }else{
             delta.y=player.vy/FPS.get();
             player.vy-=32.0/FPS.get();
@@ -3897,9 +3993,9 @@ void control() {
         }
     }
 
-    // 访客双击跳跃飞行：每帧更新接地状态；触地、关闭设置或离开访客模式时取消飞行
+    // 访客双击跳跃飞行：每帧更新接地状态，触地、关闭设置或离开访客模式时取消
     if(player.mode==gamemode::visitor && !player.free_camera &&
-       (stage.settings.double_jump_flight || player.visitor_flight)){
+       (stage.settings.double_jump_flight || player.visitor_flight || player.visitor_jump_used)){
         player.visitor_on_ground=player_standing_on_ground();
         if(player.visitor_on_ground || !stage.settings.double_jump_flight){
             // 下降键在飞行中承担“按住下降”，落地后清除它，避免沿用为潜行状态
@@ -3908,12 +4004,12 @@ void control() {
                 sight_height=1.62f;
             }
             player.visitor_flight=false;
-            if(!stage.settings.double_jump_flight) player.visitor_jump_valid=false;
+            player.visitor_jump_used=false;
         }
     }
     else if(player.mode!=gamemode::visitor || player.free_camera){
         player.visitor_flight=false;
-        player.visitor_jump_valid=false;
+        player.visitor_jump_used=false;
         player.visitor_on_ground=false;
     }
 }
@@ -3964,7 +4060,7 @@ int command_compliter(const string& content){
         if(command=="/help"){
 			string cmd;stream>>cmd;
 			if(cmd.empty()){
-                stage.world.message.set("目前支持的指令有：/gamemode、/tp、/kill、/fill、/setblock、/rd、/effect、/freecam。各个指令的语法与MC基本相同。例如，输入/help gamemode可查看该指令的帮助。其中[]表示该参数可省略","帮助",{Config::confirm});
+                stage.world.message.set("目前支持的指令有：/gamemode、/tp、/kill、/fill、/setblock、/rd、/effect、/freecam、/time。各个指令的语法与MC基本相同。例如，输入/help gamemode可查看该指令的帮助。其中[]表示该参数可省略","帮助",{Config::confirm});
                 return true;
             }
             if(cmd[0]=='/')cmd.erase(0,1);//去掉开头的斜杠
@@ -3976,6 +4072,7 @@ int command_compliter(const string& content){
 			else if(cmd=="renderdistance"||cmd=="rd") stage.world.message.set("设置渲染距离。/renderdistance与/rd等价。参数：\n[距离(整数)，默认12]","帮助",{Config::confirm});
 			else if(cmd=="effect") stage.world.message.set("给予或清除效果。参数：\n(give/clear) 效果类型 等级（仅give）","帮助",{Config::confirm});
 			else if(cmd=="freecam") stage.world.message.set("设置自由相机模式。参数：\ntrue(默认)/false。开启后可用同样的移动方式自由移动相机，人物位置不变","帮助",{Config::confirm});
+            else if(cmd=="time") stage.world.message.set("设置或查询世界时间（Minecraft 风格）。\n/time set <day|noon|night|midnight|sunrise|sunset|数值>\n/time add <数值>\n/time query <daytime|gametime|day>\n数值默认单位 tick，也可加后缀 t/s/d；sunrise、sunset 为基岩版预设。\n/time 设定的时间仅在设置中关闭“天空颜色跟随时间”后影响天色","帮助",{Config::confirm});
 			else stage.world.message.set("未知指令："+cmd,"错误",{Config::confirm});
         }else if(command=="/gamemode"||command=="/mode"){
             string mode; if(!(stream>>mode))throw runtime_error("缺少模式参数");
@@ -4095,6 +4192,63 @@ int command_compliter(const string& content){
                 }
             }
             else throw runtime_error("第二参数错误。只能为give或clear");
+        }
+        else if(command=="/time"){
+            auto parse_mc_time=[](string token)->long long{
+                if(token.empty())throw runtime_error("缺少时间参数");
+                double mul=1.0;
+                const char last=token.back();
+                if(last=='d'||last=='s'||last=='t'){
+                    if(last=='d')mul=24000.0; else if(last=='s')mul=20.0;
+                    token.pop_back();
+                }
+                if(token.empty())throw runtime_error("时间格式错误");
+                size_t used=0; double v=0.0;
+                try{v=std::stod(token,&used);}catch(...){throw runtime_error("时间格式错误");}
+                if(used!=token.size()||!(v>=0.0))throw runtime_error("时间格式错误：必须是大于等于0的数值");
+                const double ticks=v*mul;
+                if(ticks>9.0e15)throw runtime_error("时间过大");
+                return (long long)llround(ticks);
+            };
+            auto normalized_daytime=[]()->long long{
+                long long d=stage.world.daylight_time%24000;
+                if(d<0)d+=24000;
+                return d;
+            };
+            string sub;if(!(stream>>sub))throw runtime_error("缺少子命令：set、add或query");
+            if(sub=="set"){
+                string arg;if(!(stream>>arg))throw runtime_error("缺少时间参数");
+                long long t=0;
+                if(arg=="day")t=1000;
+                else if(arg=="noon")t=6000;
+                else if(arg=="night")t=13000;
+                else if(arg=="midnight")t=18000;
+                else if(arg=="sunrise")t=23000;
+                else if(arg=="sunset")t=12000;
+                else t=parse_mc_time(arg);
+                stage.world.daylight_time=t;
+                stage.world.time_override=true;
+                stage.world.time_dirty=true;
+                stage.world.message.set("时间已设为 "+to_string(t)+" tick（daytime "+to_string(normalized_daytime())+"）"+(stage.settings.sky_follow_time?"；当前跟随现实时间，关闭后才影响天色":""),"提示",{Config::confirm,Config::consistent});
+                stage.world.message.set_consistent_time(1.2);
+            }else if(sub=="add"){
+                string arg;if(!(stream>>arg))throw runtime_error("缺少时间参数");
+                long long delta=parse_mc_time(arg);
+                if(delta>LLONG_MAX-stage.world.daylight_time)throw runtime_error("时间过大");
+                stage.world.daylight_time+=delta;
+                stage.world.time_override=true;
+                stage.world.time_dirty=true;
+                stage.world.message.set("已增加 "+to_string(delta)+" tick，当前 daytime "+to_string(normalized_daytime())+(stage.settings.sky_follow_time?"；当前跟随现实时间，关闭后才影响天色":""),"提示",{Config::confirm,Config::consistent});
+                stage.world.message.set_consistent_time(1.2);
+            }else if(sub=="query"){
+                string what;if(!(stream>>what))throw runtime_error("缺少查询参数：daytime、gametime或day");
+                long long value=0;
+                if(what=="daytime")value=normalized_daytime();
+                else if(what=="gametime")value=stage.world.game_time;
+                else if(what=="day")value=stage.world.daylight_time/24000;
+                else throw runtime_error("查询参数必须是 daytime、gametime 或 day");
+                stage.world.message.set(what+" = "+to_string(value),"提示",{Config::confirm});
+            }else throw runtime_error("未知的 /time 子命令："+sub);
         }
         else throw runtime_error("不存在的指令");
         return true;//是指令

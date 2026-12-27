@@ -80,7 +80,7 @@ def make_version(index_text: str, sw_text: str) -> tuple[str, str, str]:
     index_norm = index_pat.sub(r"\1'sms3d-web-BASE'", index_text)
     sw_norm = sw_pat.sub(r"\1'sms3d-web-BASE'", sw_text)
     digest = hashlib.sha256()
-    for rel in ('dist/sms3d.js', 'dist/sms3d.wasm', 'dist/sms3d.data'):
+    for rel in ('dist/sms3d.js', 'dist/sms3d.wasm', 'dist/sms3d.data', 'dist/web-enhanced.lzma'):
         digest.update((ROOT / rel).read_bytes())
     digest.update(index_norm.encode('utf-8'))
     digest.update(sw_norm.encode('utf-8'))
@@ -106,7 +106,7 @@ def main():
     parser.add_argument('--no-push', action='store_true', help='commit locally but do not push')
     args = parser.parse_args()
 
-    for rel in ('dist/sms3d.js', 'dist/sms3d.wasm', 'dist/sms3d.data', 'index.html', 'sw.js'):
+    for rel in ('dist/sms3d.js', 'dist/sms3d.wasm', 'dist/sms3d.data', 'dist/web-enhanced.lzma', 'index.html', 'sw.js'):
         if not (ROOT / rel).is_file():
             raise SystemExit(f'Missing required file: {rel}')
 

@@ -1,13 +1,13 @@
 #include "solar_track.hpp"
 
-// Ö»ÔÚ±¾·­Òëµ¥ÔªÄÚ±©Â¶ C ¿â¡£
-// SolTrack.h Ã»ÓĞ extern "C" ±£»¤£¬±ØĞëÊÖ¶¯°ü¹ü£¬
-// ·ñÔò C++ ±àÒëÆ÷»á¶Ôº¯ÊıÃû×ö Name Mangling£¬µ¼ÖÂÁ´½ÓÊ§°Ü¡£
+// åªåœ¨æœ¬ç¿»è¯‘å•å…ƒå†…æš´éœ² C åº“ã€‚
+// SolTrack.h æ²¡æœ‰ extern "C" ä¿æŠ¤ï¼Œå¿…é¡»æ‰‹åŠ¨åŒ…è£¹ï¼Œ
+// å¦åˆ™ C++ ç¼–è¯‘å™¨ä¼šå¯¹å‡½æ•°ååš Name Manglingï¼Œå¯¼è‡´é“¾æ¥å¤±è´¥ã€‚
 extern "C" {
 #include "SolTrack.h"
 }
 
-// Çå³ı SolTrack.h ÒıÈëµÄºê£¬±ÜÃâÎÛÈ¾±¾ÎÄ¼şºóĞø´úÂë¡£
+// æ¸…é™¤ SolTrack.h å¼•å…¥çš„å®ï¼Œé¿å…æ±¡æŸ“æœ¬æ–‡ä»¶åç»­ä»£ç ã€‚
 #undef PI
 #undef TWO_PI
 #undef MPI
@@ -33,8 +33,8 @@ namespace solTrack {
             ::Location r{};
             r.longitude=l.longitude;
             r.latitude=l.latitude;
-            r.sinLat=0.0; // SolTrack() ÄÚ²¿»áÖØĞÂ¼ÆËã
-            r.cosLat=0.0; // SolTrack() ÄÚ²¿»áÖØĞÂ¼ÆËã
+            r.sinLat=0.0; // SolTrack() å†…éƒ¨ä¼šé‡æ–°è®¡ç®—
+            r.cosLat=0.0; // SolTrack() å†…éƒ¨ä¼šé‡æ–°è®¡ç®—
             r.pressure=l.pressure;
             r.temperature=l.temperature;
             return r;
@@ -73,7 +73,7 @@ namespace solTrack {
         ::Location cl=detail::to_c(location);
         ::Position cp{};
 
-        // µ÷ÓÃÈ«¾Ö×÷ÓÃÓòµÄ C º¯Êı ::SolTrack£¨×¢Òâ´óĞ¡Ğ´Çø·Ö£©
+        // è°ƒç”¨å…¨å±€ä½œç”¨åŸŸçš„ C å‡½æ•° ::SolTrackï¼ˆæ³¨æ„å¤§å°å†™åŒºåˆ†ï¼‰
         ::SolTrack(ct,cl,&cp,useDegrees,useNorthEqualsZero,
             computeRefrEquatorial,computeDistance);
 

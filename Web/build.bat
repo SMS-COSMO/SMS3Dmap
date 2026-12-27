@@ -22,11 +22,13 @@ rem Pack assets into build\web-assets.lzma with maximum LZMA compression (decode
   -sUSE_FREETYPE=1 -sUSE_WEBGL2=1 -sFULL_ES3=1 -sFORCE_FILESYSTEM=1 ^
   -lidbfs.js ^
   -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=268435456 -sMAXIMUM_MEMORY=2147483648 -sSTACK_SIZE=8388608 ^
-  -sEXPORTED_RUNTIME_METHODS=ccall,cwrap ^
-  -sEXPORTED_FUNCTIONS=_main,_web_frame,_web_touch,_web_pointer,_web_wheel,_web_key,_web_release_keys,_web_open_page,_web_page,_web_text_input,_web_get_text,_web_text_submit,_web_text_cancel,_web_import_result,_web_debug_state,_web_resize ^
+  -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS ^
+  -sEXPORTED_FUNCTIONS=_main,_web_frame,_web_touch,_web_pointer,_web_wheel,_web_key,_web_release_keys,_web_open_page,_web_page,_web_text_input,_web_get_text,_web_text_submit,_web_text_cancel,_web_import_result,_web_debug_state,_web_resize,_web_enhanced_install ^
   --pre-js pre.js ^
   --preload-file build/web-assets.lzma@/bundle/web-assets.lzma ^
   -o dist/sms3d.js
+if errorlevel 1 exit /b 1
+copy /Y "build\web-enhanced.lzma" "dist\web-enhanced.lzma" >nul || exit /b 1
 set "RESULT=%ERRORLEVEL%"
 popd
 exit /b %RESULT%
