@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="..\packages\libcpr.1.15.1\build\native\libcpr.props" Condition="Exists('..\packages\libcpr.1.15.1\build\native\libcpr.props')" />
   <ItemGroup Label="ProjectConfigurations">
@@ -72,12 +72,12 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <IncludePath>freetype\include;..\OpenGL ES\include;libiconv\include;..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>libiconv\lib\x64;freetype;..\OpenGL ES\lib;$(LibraryPath)</LibraryPath>
+    <IncludePath>freetype\include;zlib\include;..\OpenGL ES\include;libiconv\include;..\include;$(IncludePath)</IncludePath>
+    <LibraryPath>libiconv\lib\x64;zlib\lib;freetype;..\OpenGL ES\lib;$(LibraryPath)</LibraryPath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <IncludePath>freetype\include;..\OpenGL ES\include;libiconv\include;..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>libiconv\lib\x64;freetype;..\OpenGL ES\lib;$(LibraryPath)</LibraryPath>
+    <IncludePath>freetype\include;zlib\include;..\OpenGL ES\include;libiconv\include;..\include;$(IncludePath)</IncludePath>
+    <LibraryPath>libiconv\lib\x64;zlib\lib;freetype;..\OpenGL ES\lib;$(LibraryPath)</LibraryPath>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -129,7 +129,7 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>iconv.lib;freetype.lib;libEGL.lib;libGLESv2.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>iconv.lib;freetype.lib;zlib.lib;libEGL.lib;libGLESv2.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -149,7 +149,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>iconv.lib;freetype.lib;libEGL.lib;libGLESv2.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>iconv.lib;freetype.lib;zlib.lib;libEGL.lib;libGLESv2.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <EntryPointSymbol>mainCRTStartup</EntryPointSymbol>
     </Link>
     <Manifest>

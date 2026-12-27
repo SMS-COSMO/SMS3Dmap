@@ -4,7 +4,7 @@
 // ----------------------------------------------------------------------------
 // 线程模型按平台自动判定：
 //     __EMSCRIPTEN__（微信小游戏 / 浏览器 wasm） -> 单线程分治
-//     Windows / Android / OHOS                  -> 多线程
+//     Windows / Android / OHOS / iOS             -> 多线程
 // 特殊移植平台仍可用 SMS_NO_THREADS 强制切换为单线程版本：
 //   1. mutex / shared_mutex / condition_variable 整体替换为空实现，
 //      原有 lock_guard / unique_lock / shared_lock / lock() 的写法保持不变；
@@ -28,12 +28,52 @@
 // 单线程版本也保留这两个头，只是不再使用 std::mutex / std::shared_mutex 本体。
 #include <mutex>
 #include <shared_mutex>
+#if SMS_MULTI_THREAD || defined(SMS_IOS)
+#  include <condition_variable>
+#endif
 #if SMS_MULTI_THREAD
 #  include <thread>
-#  include <condition_variable>
+#endif
+#if !defined(SMS_IOS)
+#  include <semaphore>
 #endif
 
 namespace sms {
+
+#if defined(SMS_IOS)
+// iOS 13 的 libc++ 没有 C++20 信号量所依赖的原子等待函数。
+template<int Max>
+class semaphore {
+    std::mutex lock_;
+    std::condition_variable changed_;
+    int count_;
+public:
+    explicit semaphore(int count) : count_(count) {}
+    void release(int n = 1) {
+        {
+            std::lock_guard guard(lock_);
+            count_ += n;
+        }
+        changed_.notify_all();
+    }
+    void acquire() {
+        std::unique_lock guard(lock_);
+        changed_.wait(guard, [&]{ return count_ > 0; });
+        --count_;
+    }
+    template<class Rep, class Period>
+    bool try_acquire_for(std::chrono::duration<Rep, Period> delay) {
+        std::unique_lock guard(lock_);
+        if (!changed_.wait_for(guard, delay, [&]{ return count_ > 0; })) return false;
+        --count_;
+        return true;
+    }
+    bool try_acquire() { return try_acquire_for(std::chrono::seconds::zero()); }
+};
+#else
+template<int Max>
+using semaphore = std::counting_semaphore<Max>;
+#endif
 
 #if SMS_MULTI_THREAD
 using mutex = std::mutex;
